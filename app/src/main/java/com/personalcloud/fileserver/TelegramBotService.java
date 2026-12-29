@@ -3,6 +3,10 @@ package com.personalcloud.fileserver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.media.MediaCodec;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
+import android.media.MediaMuxer;
 import android.os.BatteryManager;
 import android.os.Environment;
 import android.os.StatFs;
@@ -14,19 +18,23 @@ import java.io.BufferedInputStream;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -48,26 +56,35 @@ public class TelegramBotService {
 
     private enum MediaKind {
         PHOTO,
-        VIDEO
+        VIDEO,
+        AUDIO
     }
 
     private static final long MIN_PHOTO_BYTES = 10L * 1024L;
     private static final long MAX_PHOTO_SEND_BYTES = 10L * 1024L * 1024L;
     private static final long MIN_VIDEO_BYTES = 50L * 1024L;
+    private static final long MIN_AUDIO_BYTES = 10L * 1024L;
     private static final long MAX_TELEGRAM_UPLOAD_BYTES = 49L * 1024L * 1024L;
+    private static final long SPLIT_TARGET_BYTES = 44L * 1024L * 1024L;
+    private static final long RAW_CHUNK_BYTES = 46L * 1024L * 1024L;
     private static final int MAX_SCAN_DEPTH = 10;
     private static final int MAX_SCAN_ITEMS = 5_000;
     private static final long PHOTO_DELAY_MS = 1_200L;
     private static final long VIDEO_DELAY_MS = 2_000L;
+    private static final long AUDIO_DELAY_MS = 1_500L;
 
     private static final Set<String> PHOTO_EXTENSIONS = new HashSet<>();
     private static final Set<String> STANDARD_SEND_PHOTO_EXT = new HashSet<>();
     private static final Set<String> VIDEO_EXTENSIONS = new HashSet<>();
+    private static final Set<String> MP4_SPLITTABLE_EXT = new HashSet<>();
+    private static final Set<String> AUDIO_EXTENSIONS = new HashSet<>();
 
     static {
         Collections.addAll(PHOTO_EXTENSIONS, "jpg", "jpeg", "png", "webp", "gif", "heic");
         Collections.addAll(STANDARD_SEND_PHOTO_EXT, "jpg", "jpeg", "png", "webp");
         Collections.addAll(VIDEO_EXTENSIONS, "mp4", "mov", "mkv", "webm", "avi", "3gp", "m4v");
+        Collections.addAll(MP4_SPLITTABLE_EXT, "mp4", "mov", "3gp", "m4v");
+        Collections.addAll(AUDIO_EXTENSIONS, "mp3", "m4a", "wav", "ogg", "aac", "flac", "opus", "amr");
     }
 
     private final Context context;
@@ -76,21 +93,32 @@ public class TelegramBotService {
     private final ExecutorService sendExecutor = Executors.newSingleThreadExecutor();
     private final AtomicBoolean running = new AtomicBoolean(false);
 
-    private final AtomicBoolean photoRunning = new AtomicBoolean(false);
-    private final AtomicBoolean photoStopRequested = new AtomicBoolean(false);
-    private final Set<String> sentPhotos = ConcurrentHashMap.newKeySet();
-    private volatile Thread photoThread;
-    private volatile HttpURLConnection activePhotoConn;
-
-    private final AtomicBoolean videoRunning = new AtomicBoolean(false);
-    private final AtomicBoolean videoStopRequested = new AtomicBoolean(false);
-    private final Set<String> sentVideos = ConcurrentHashMap.newKeySet();
-    private volatile Thread videoThread;
-    private volatile HttpURLConnection activeVideoConn;
+    private final MediaStreamState photoState = new MediaStreamState(MediaKind.PHOTO, "photo", "TelegramPhotoSender", PHOTO_DELAY_MS);
+    private final MediaStreamState videoState = new MediaStreamState(MediaKind.VIDEO, "video", "TelegramVideoSender", VIDEO_DELAY_MS);
+    private final MediaStreamState audioState = new MediaStreamState(MediaKind.AUDIO, "audio", "TelegramAudioSender", AUDIO_DELAY_MS);
 
     private volatile Thread pollThread;
     private volatile HttpURLConnection activePollConn;
     private volatile long lastUpdateId = 0;
+
+    private static final class MediaStreamState {
+        final MediaKind kind;
+        final String label;
+        final String threadName;
+        final long delayMs;
+        final AtomicBoolean active = new AtomicBoolean(false);
+        final AtomicBoolean stopRequested = new AtomicBoolean(false);
+        final Set<String> sentPaths = ConcurrentHashMap.newKeySet();
+        volatile Thread thread;
+        volatile HttpURLConnection activeConn;
+
+        MediaStreamState(MediaKind kind, String label, String threadName, long delayMs) {
+            this.kind = kind;
+            this.label = label;
+            this.threadName = threadName;
+            this.delayMs = delayMs;
+        }
+    }
 
     public TelegramBotService(Context context, CommandListener listener) {
         this.context = context.getApplicationContext();
@@ -117,8 +145,9 @@ public class TelegramBotService {
 
     public void stopPolling() {
         running.set(false);
-        stopMediaSending(MediaKind.PHOTO, false, null, null);
-        stopMediaSending(MediaKind.VIDEO, false, null, null);
+        stopMediaSending(photoState, false, null, null);
+        stopMediaSending(videoState, false, null, null);
+        stopMediaSending(audioState, false, null, null);
 
         HttpURLConnection conn = activePollConn;
         activePollConn = null;
@@ -148,7 +177,8 @@ public class TelegramBotService {
         String html = "<b>PocketCloud Online</b>\n\n"
                 + "Commands:\n"
                 + "• <code>photo</code> / <code>stop photo</code>\n"
-                + "• <code>video</code> / <code>stop video</code>\n"
+                + "• <code>video</code> / <code>stop video</code> (auto-splits &gt;49 MB)\n"
+                + "• <code>audio</code> / <code>stop audio</code> (mp3/voice)\n"
                 + "• <code>stop</code> · <code>reset</code> · <code>/status</code>";
         sendMessageAsync(token, chatId, html, null);
     }
@@ -162,7 +192,7 @@ public class TelegramBotService {
             String[] result = postSendMessage(
                     token.trim(),
                     chatId.trim(),
-                    "<b>PocketCloud Connected!</b>\nSend <code>photo</code> or <code>video</code> to receive media directly here.");
+                    "<b>PocketCloud Connected!</b>\nSend <code>photo</code>, <code>video</code>, or <code>audio</code> directly here.");
             callback.onResult("OK".equals(result[0]), result[1]);
         }, "TelegramTest").start();
     }
@@ -264,7 +294,7 @@ public class TelegramBotService {
             case "photos":
             case "/photo":
             case "/photos":
-                startMediaSending(MediaKind.PHOTO, token, configuredChatId);
+                startMediaSending(photoState, token, configuredChatId);
                 return;
 
             case "stop photo":
@@ -273,14 +303,14 @@ public class TelegramBotService {
             case "/stopphoto":
             case "/stop_photo":
             case "/stop photo":
-                stopMediaSending(MediaKind.PHOTO, true, token, configuredChatId);
+                stopMediaSending(photoState, true, token, configuredChatId);
                 return;
 
             case "video":
             case "videos":
             case "/video":
             case "/videos":
-                startMediaSending(MediaKind.VIDEO, token, configuredChatId);
+                startMediaSending(videoState, token, configuredChatId);
                 return;
 
             case "stop video":
@@ -289,31 +319,55 @@ public class TelegramBotService {
             case "/stopvideo":
             case "/stop_video":
             case "/stop video":
-                stopMediaSending(MediaKind.VIDEO, true, token, configuredChatId);
+                stopMediaSending(videoState, true, token, configuredChatId);
+                return;
+
+            case "audio":
+            case "audios":
+            case "voice":
+            case "voices":
+            case "mp3":
+            case "/audio":
+            case "/voice":
+            case "/mp3":
+                startMediaSending(audioState, token, configuredChatId);
+                return;
+
+            case "stop audio":
+            case "stop audios":
+            case "audio stop":
+            case "stop voice":
+            case "stop voices":
+            case "voice stop":
+            case "stop mp3":
+            case "/stopaudio":
+            case "/stop_audio":
+            case "/stopvoice":
+            case "/stop_voice":
+                stopMediaSending(audioState, true, token, configuredChatId);
                 return;
 
             case "stop":
             case "stop all":
             case "/stop":
             case "/stopall":
-                boolean hadPhoto = photoRunning.get();
-                boolean hadVideo = videoRunning.get();
-                stopMediaSending(MediaKind.PHOTO, false, null, null);
-                stopMediaSending(MediaKind.VIDEO, false, null, null);
+                boolean any = photoState.active.get() || videoState.active.get() || audioState.active.get();
+                stopMediaSending(photoState, false, null, null);
+                stopMediaSending(videoState, false, null, null);
+                stopMediaSending(audioState, false, null, null);
                 sendMessageAsync(token, configuredChatId,
-                        (hadPhoto || hadVideo)
-                                ? "Stopped sending photos &amp; videos."
-                                : "Nothing is currently sending.",
+                        any ? "Stopped all active media streams." : "Nothing is currently sending.",
                         null);
                 return;
 
             case "reset":
             case "reset media":
             case "/reset":
-                sentPhotos.clear();
-                sentVideos.clear();
+                photoState.sentPaths.clear();
+                videoState.sentPaths.clear();
+                audioState.sentPaths.clear();
                 sendMessageAsync(token, configuredChatId,
-                        "History cleared. Type <code>photo</code> or <code>video</code> to start from the newest files again.",
+                        "History cleared. Type <code>photo</code>, <code>video</code>, or <code>audio</code> to start from the newest files again.",
                         null);
                 return;
 
@@ -333,11 +387,11 @@ public class TelegramBotService {
             case "help":
                 sendMessageAsync(token, configuredChatId,
                         "<b>PocketCloud Telegram Commands</b>\n\n"
-                                + "<code>photo</code> – Send photos (newest first)\n"
-                                + "<code>stop photo</code> – Stop sending photos\n"
-                                + "<code>video</code> – Send videos (newest first, up to 49 MB)\n"
-                                + "<code>stop video</code> – Stop sending videos\n"
-                                + "<code>stop</code> – Stop both\n"
+                                + "<code>photo</code> / <code>stop photo</code> – Photos\n"
+                                + "<code>video</code> / <code>stop video</code> – Videos (large videos auto-split into parts)\n"
+                                + "<code>audio</code> / <code>voice</code> / <code>mp3</code> – Audio &amp; voice files\n"
+                                + "<code>stop audio</code> / <code>stop voice</code> – Stop audio\n"
+                                + "<code>stop</code> – Stop all\n"
                                 + "<code>reset</code> – Reset already-sent history\n"
                                 + "<code>/status</code> – Battery, storage &amp; uptime\n"
                                 + "<code>/restart</code> – Restart bot",
@@ -349,73 +403,48 @@ public class TelegramBotService {
         }
     }
 
-    private void startMediaSending(MediaKind kind, String token, String chatId) {
-        boolean isPhoto = (kind == MediaKind.PHOTO);
-        AtomicBoolean activeFlag = isPhoto ? photoRunning : videoRunning;
-        AtomicBoolean stopFlag = isPhoto ? photoStopRequested : videoStopRequested;
-        String label = isPhoto ? "photo" : "video";
-
-        if (!activeFlag.compareAndSet(false, true)) {
+    private void startMediaSending(MediaStreamState state, String token, String chatId) {
+        if (!state.active.compareAndSet(false, true)) {
             sendMessageAsync(token, chatId,
-                    "Already sending " + label + "s. Type <code>stop " + label + "</code> to stop.", null);
+                    "Already sending " + state.label + "s. Type <code>stop " + state.label + "</code> to stop.",
+                    null);
             return;
         }
 
-        stopFlag.set(false);
-        Thread worker = new Thread(() -> runMediaSender(kind, token, chatId),
-                isPhoto ? "TelegramPhotoSender" : "TelegramVideoSender");
+        state.stopRequested.set(false);
+        Thread worker = new Thread(() -> runMediaSender(state, token, chatId), state.threadName);
         worker.setDaemon(true);
-        if (isPhoto) {
-            photoThread = worker;
-        } else {
-            videoThread = worker;
-        }
+        state.thread = worker;
         worker.start();
     }
 
-    private void stopMediaSending(MediaKind kind, boolean notifyUser, String token, String chatId) {
-        boolean isPhoto = (kind == MediaKind.PHOTO);
-        AtomicBoolean activeFlag = isPhoto ? photoRunning : videoRunning;
-        AtomicBoolean stopFlag = isPhoto ? photoStopRequested : videoStopRequested;
-        String label = isPhoto ? "photo" : "video";
+    private void stopMediaSending(MediaStreamState state, boolean notifyUser, String token, String chatId) {
+        boolean wasRunning = state.active.get();
+        state.stopRequested.set(true);
 
-        boolean wasRunning = activeFlag.get();
-        stopFlag.set(true);
-
-        HttpURLConnection conn = isPhoto ? activePhotoConn : activeVideoConn;
-        if (isPhoto) {
-            activePhotoConn = null;
-        } else {
-            activeVideoConn = null;
-        }
+        HttpURLConnection conn = state.activeConn;
+        state.activeConn = null;
         if (conn != null) {
             try {
                 conn.disconnect();
             } catch (Exception ignored) {}
         }
 
-        Thread t = isPhoto ? photoThread : videoThread;
+        Thread t = state.thread;
         if (t != null) {
             t.interrupt();
         }
 
         if (notifyUser && token != null && chatId != null) {
             sendMessageAsync(token, chatId,
-                    wasRunning ? "Stopping " + label + "s…" : "No " + label + " stream is running.",
+                    wasRunning ? "Stopping " + state.label + "s…" : "No " + state.label + " stream is running.",
                     null);
         }
     }
 
-    private void runMediaSender(MediaKind kind, String token, String chatId) {
-        boolean isPhoto = (kind == MediaKind.PHOTO);
-        AtomicBoolean activeFlag = isPhoto ? photoRunning : videoRunning;
-        AtomicBoolean stopFlag = isPhoto ? photoStopRequested : videoStopRequested;
-        Set<String> sentSet = isPhoto ? sentPhotos : sentVideos;
-        String label = isPhoto ? "photo" : "video";
-        long delayMs = isPhoto ? PHOTO_DELAY_MS : VIDEO_DELAY_MS;
-
-        int sentCount = 0;
-        int skippedTooLarge = 0;
+    private void runMediaSender(MediaStreamState state, String token, String chatId) {
+        int sentFiles = 0;
+        int sentParts = 0;
         int failedCount = 0;
 
         try {
@@ -426,34 +455,36 @@ public class TelegramBotService {
                 return;
             }
 
-            List<File> allFiles = scanMediaFiles(root, kind, stopFlag);
-            if (stopFlag.get() || !running.get()) {
+            List<File> allFiles = scanMediaFiles(root, state.kind, state.stopRequested);
+            if (state.stopRequested.get() || !running.get()) {
                 return;
             }
 
             List<File> pending = new ArrayList<>();
             for (File f : allFiles) {
-                if (!sentSet.contains(f.getAbsolutePath())) {
+                if (!state.sentPaths.contains(f.getAbsolutePath())) {
                     pending.add(f);
                 }
             }
 
             if (pending.isEmpty()) {
                 String msg = allFiles.isEmpty()
-                        ? "No " + label + "s found on storage."
-                        : "All " + allFiles.size() + " " + label + "s were already sent. Type <code>reset</code> to resend.";
+                        ? "No " + state.label + "s found on storage."
+                        : "All " + allFiles.size() + " " + state.label + "s were already sent. Type <code>reset</code> to resend.";
                 sendMessageAsync(token, chatId, msg, null);
                 return;
             }
 
-            String limitNote = isPhoto ? "" : " (over 49 MB skipped due to Telegram limit)";
+            String extraNote = state.kind == MediaKind.VIDEO
+                    ? " (large videos auto-split into parts ≤ 46 MB)"
+                    : (state.kind == MediaKind.AUDIO ? " (MP3/audio player)" : "");
             sendMessageAsync(token, chatId,
-                    "Sending <b>" + pending.size() + " " + label + "(s)</b> (newest first)" + limitNote
-                            + ".\nType <code>stop " + label + "</code> to stop.", null);
-            reportStatus("Sending " + label + "s (" + pending.size() + " queued).");
+                    "Sending <b>" + pending.size() + " " + state.label + "(s)</b> (newest first)" + extraNote
+                            + ".\nType <code>stop " + state.label + "</code> to stop.", null);
+            reportStatus("Sending " + state.label + "s (" + pending.size() + " queued).");
 
             for (File file : pending) {
-                if (stopFlag.get() || !running.get()) {
+                if (state.stopRequested.get() || !running.get()) {
                     break;
                 }
                 if (!file.exists() || !file.isFile() || !file.canRead()) {
@@ -461,100 +492,391 @@ public class TelegramBotService {
                 }
 
                 long size = file.length();
-                if (size > MAX_TELEGRAM_UPLOAD_BYTES) {
-                    skippedTooLarge++;
-                    sentSet.add(file.getAbsolutePath());
-                    continue;
-                }
-
-                String caption = file.getName() + " (" + formatBytes(size) + ")";
-                int[] outcome = uploadMediaWithRetry(kind, token, chatId, file, caption, stopFlag);
-                if (stopFlag.get() || !running.get()) {
-                    break;
-                }
-
-                if (outcome[0] == 1) {
-                    sentCount++;
-                    sentSet.add(file.getAbsolutePath());
+                if (size <= MAX_TELEGRAM_UPLOAD_BYTES) {
+                    String caption = file.getName() + " (" + formatBytes(size) + ")";
+                    int[] outcome = uploadMediaWithRetry(state, token, chatId, file, caption, false);
+                    if (state.stopRequested.get() || !running.get()) {
+                        break;
+                    }
+                    if (outcome[0] == 1) {
+                        sentFiles++;
+                        sentParts++;
+                        state.sentPaths.add(file.getAbsolutePath());
+                    } else {
+                        failedCount++;
+                        reportStatus("Failed " + state.label + ": " + file.getName() + " (HTTP " + outcome[1] + ")");
+                    }
                 } else {
-                    failedCount++;
-                    reportStatus("Failed " + label + ": " + file.getName() + " (HTTP " + outcome[1] + ")");
+                    // File exceeds Telegram's 50 MB limit -> split into playable MP4 parts (or raw chunks fallback)
+                    int partsSent = splitAndSendLargeFile(state, token, chatId, file);
+                    if (state.stopRequested.get() || !running.get()) {
+                        break;
+                    }
+                    if (partsSent > 0) {
+                        sentFiles++;
+                        sentParts += partsSent;
+                        state.sentPaths.add(file.getAbsolutePath());
+                    } else {
+                        failedCount++;
+                        reportStatus("Failed splitting/sending " + file.getName());
+                    }
                 }
 
-                if (!sleepInterruptible(delayMs, stopFlag)) {
+                if (!sleepInterruptible(state.delayMs, state.stopRequested)) {
                     break;
                 }
             }
 
-            String summary = (stopFlag.get() ? "Stopped " : "Done! Sent ")
-                    + label + "(s): <b>" + sentCount + "</b>"
-                    + (skippedTooLarge > 0 ? ", skipped (&gt;49 MB): " + skippedTooLarge : "")
+            String summary = (state.stopRequested.get() ? "Stopped " : "Done! Sent ")
+                    + state.label + "(s): <b>" + sentFiles + "</b>"
+                    + (sentParts > sentFiles ? " (" + sentParts + " parts total)" : "")
                     + (failedCount > 0 ? ", failed: " + failedCount : "") + ".";
             sendMessageAsync(token, chatId, summary, null);
-            reportStatus((stopFlag.get() ? "Stopped " : "Finished ") + label + " stream (sent=" + sentCount + ").");
+            reportStatus((state.stopRequested.get() ? "Stopped " : "Finished ")
+                    + state.label + " stream (files=" + sentFiles + ", parts=" + sentParts + ").");
         } catch (Exception e) {
-            if (!stopFlag.get()) {
-                reportStatus(label + " error: " + sanitizeError(e.getMessage(), token));
+            if (!state.stopRequested.get()) {
+                reportStatus(state.label + " error: " + sanitizeError(e.getMessage(), token));
                 sendMessageAsync(token, chatId,
-                        "Error sending " + label + "s: <code>"
+                        "Error sending " + state.label + "s: <code>"
                                 + escapeHtml(truncate(sanitizeError(e.getMessage(), token), 200)) + "</code>", null);
             }
         } finally {
-            if (isPhoto) {
-                activePhotoConn = null;
-                photoThread = null;
-            } else {
-                activeVideoConn = null;
-                videoThread = null;
-            }
-            activeFlag.set(false);
+            state.activeConn = null;
+            state.thread = null;
+            state.active.set(false);
         }
     }
 
+    /**
+     * Splits files larger than 49 MB into ≤46 MB parts and sends each part immediately,
+     * deleting temp files as soon as they are uploaded.
+     */
+    private int splitAndSendLargeFile(MediaStreamState state, String token, String chatId, File source) {
+        long size = source.length();
+        int estimatedParts = (int) Math.max(2, Math.ceil((double) size / SPLIT_TARGET_BYTES));
+        sendMessageAsync(token, chatId,
+                "Splitting large file: <b>" + escapeHtml(source.getName()) + "</b> ("
+                        + formatBytes(size) + ") into ~" + estimatedParts + " parts…", null);
+        reportStatus("Splitting " + source.getName() + " (" + formatBytes(size) + ")…");
+
+        String ext = getExtension(source.getName());
+        if (state.kind == MediaKind.VIDEO && MP4_SPLITTABLE_EXT.contains(ext)) {
+            int mp4Result = splitAndSendMp4Parts(state, token, chatId, source);
+            if (mp4Result > 0 || state.stopRequested.get() || !running.get()) {
+                return mp4Result;
+            }
+            reportStatus("MP4 remux fallback -> sending raw parts for " + source.getName());
+        }
+
+        return splitAndSendRawChunks(state, token, chatId, source);
+    }
+
+    /**
+     * Zero-dependency, zero-reencode MP4 keyframe splitter using Android's built-in
+     * MediaExtractor + MediaMuxer so each part is a standalone playable MP4 ≤ 48 MB.
+     * Returns number of parts sent, or -1 if fallback to raw chunks is needed (before any part is sent).
+     */
+    private int splitAndSendMp4Parts(MediaStreamState state, String token, String chatId, File source) {
+        File cacheDir = new File(context.getCacheDir(), "tg_split");
+        if (!cacheDir.exists() && !cacheDir.mkdirs()) {
+            return -1;
+        }
+
+        MediaExtractor extractor = new MediaExtractor();
+        MediaMuxer muxer = null;
+        File currentPartFile = null;
+        int sentParts = 0;
+
+        try {
+            extractor.setDataSource(source.getAbsolutePath());
+            int trackCount = extractor.getTrackCount();
+            List<Integer> selectedTracks = new ArrayList<>();
+            Map<Integer, MediaFormat> trackFormats = new HashMap<>();
+            int videoTrackIdx = -1;
+            int rotationHint = 0;
+            int maxInputSize = 1024 * 1024;
+
+            for (int i = 0; i < trackCount; i++) {
+                MediaFormat format = extractor.getTrackFormat(i);
+                String mime = format.getString(MediaFormat.KEY_MIME);
+                if (mime == null) continue;
+                if (mime.startsWith("video/")) {
+                    selectedTracks.add(i);
+                    trackFormats.put(i, format);
+                    if (videoTrackIdx == -1) {
+                        videoTrackIdx = i;
+                        if (format.containsKey(MediaFormat.KEY_ROTATION)) {
+                            rotationHint = format.getInteger(MediaFormat.KEY_ROTATION);
+                        }
+                    }
+                    if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                        maxInputSize = Math.max(maxInputSize, format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE));
+                    }
+                } else if (mime.startsWith("audio/")) {
+                    selectedTracks.add(i);
+                    trackFormats.put(i, format);
+                    if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                        maxInputSize = Math.max(maxInputSize, format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE));
+                    }
+                }
+            }
+
+            if (videoTrackIdx == -1 || selectedTracks.isEmpty()) {
+                return -1;
+            }
+
+            for (int t : selectedTracks) {
+                extractor.selectTrack(t);
+            }
+
+            ByteBuffer buffer = ByteBuffer.allocateDirect(Math.min(maxInputSize, 4 * 1024 * 1024));
+            MediaCodec.BufferInfo bufferInfo = new MediaCodec.BufferInfo();
+            Map<Integer, Integer> muxerTrackMap = new HashMap<>();
+            Map<Integer, Long> lastPtsByTrack = new HashMap<>();
+
+            int partIndex = 1;
+            String stem = stripExtension(source.getName());
+            long partStartTimeUs = -1L;
+            long partBytesEstimate = 0L;
+
+            while (!state.stopRequested.get() && running.get()) {
+                int sampleSize = extractor.readSampleData(buffer, 0);
+                if (sampleSize < 0) {
+                    break;
+                }
+
+                int trackIdx = extractor.getSampleTrackIndex();
+                if (!trackFormats.containsKey(trackIdx)) {
+                    extractor.advance();
+                    continue;
+                }
+
+                long sampleTimeUs = extractor.getSampleTime();
+                int sampleFlags = extractor.getSampleFlags();
+                boolean isSyncFrame = (trackIdx == videoTrackIdx)
+                        && (sampleFlags & MediaExtractor.SAMPLE_FLAG_SYNC) != 0;
+
+                // Rotate cleanly to a new MP4 part at a video keyframe boundary
+                if (muxer != null && isSyncFrame && partBytesEstimate >= SPLIT_TARGET_BYTES) {
+                    muxer.stop();
+                    muxer.release();
+                    muxer = null;
+
+                    if (currentPartFile.length() > MAX_TELEGRAM_UPLOAD_BYTES) {
+                        safeDelete(currentPartFile);
+                        currentPartFile = null;
+                        return sentParts == 0 ? -1 : sentParts;
+                    }
+
+                    String caption = source.getName() + " · Part " + partIndex
+                            + " (" + formatBytes(currentPartFile.length()) + ")";
+                    int[] outcome = uploadMediaWithRetry(state, token, chatId, currentPartFile, caption, false);
+                    safeDelete(currentPartFile);
+                    currentPartFile = null;
+
+                    if (outcome[0] == 1) {
+                        sentParts++;
+                    } else if (!state.stopRequested.get()) {
+                        reportStatus("Failed " + caption + " (HTTP " + outcome[1] + ")");
+                    }
+                    if (!sleepInterruptible(state.delayMs, state.stopRequested)) {
+                        break;
+                    }
+                    partIndex++;
+                    partStartTimeUs = -1L;
+                    partBytesEstimate = 0L;
+                    lastPtsByTrack.clear();
+                    muxerTrackMap.clear();
+                }
+
+                if (muxer == null) {
+                    currentPartFile = new File(cacheDir, sanitizeFileStem(stem) + "_part" + partIndex + ".mp4");
+                    safeDelete(currentPartFile);
+                    muxer = new MediaMuxer(currentPartFile.getAbsolutePath(),
+                            MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+                    if (rotationHint != 0) {
+                        muxer.setOrientationHint(rotationHint);
+                    }
+                    for (int t : selectedTracks) {
+                        int outIdx = muxer.addTrack(trackFormats.get(t));
+                        muxerTrackMap.put(t, outIdx);
+                    }
+                    muxer.start();
+                    partStartTimeUs = Math.max(0L, sampleTimeUs);
+                }
+
+                long relPts = Math.max(0L, sampleTimeUs - partStartTimeUs);
+                Long prevPts = lastPtsByTrack.get(trackIdx);
+                if (prevPts != null && relPts <= prevPts) {
+                    relPts = prevPts + 1L;
+                }
+                lastPtsByTrack.put(trackIdx, relPts);
+
+                int codecFlags = 0;
+                if ((sampleFlags & MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                    codecFlags |= MediaCodec.BUFFER_FLAG_KEY_FRAME;
+                }
+
+                bufferInfo.offset = 0;
+                bufferInfo.size = sampleSize;
+                bufferInfo.presentationTimeUs = relPts;
+                bufferInfo.flags = codecFlags;
+
+                muxer.writeSampleData(muxerTrackMap.get(trackIdx), buffer, bufferInfo);
+                partBytesEstimate += sampleSize;
+
+                extractor.advance();
+            }
+
+            if (muxer != null) {
+                try {
+                    muxer.stop();
+                } finally {
+                    muxer.release();
+                    muxer = null;
+                }
+                if (!state.stopRequested.get() && running.get()
+                        && currentPartFile != null && currentPartFile.exists()
+                        && currentPartFile.length() > 0) {
+                    if (currentPartFile.length() <= MAX_TELEGRAM_UPLOAD_BYTES) {
+                        String caption = source.getName() + " · Part " + partIndex + " (Final, "
+                                + formatBytes(currentPartFile.length()) + ")";
+                        int[] outcome = uploadMediaWithRetry(state, token, chatId, currentPartFile, caption, false);
+                        if (outcome[0] == 1) {
+                            sentParts++;
+                        } else if (!state.stopRequested.get()) {
+                            reportStatus("Failed " + caption + " (HTTP " + outcome[1] + ")");
+                        }
+                    }
+                }
+                safeDelete(currentPartFile);
+                currentPartFile = null;
+            }
+
+            return sentParts;
+        } catch (Exception e) {
+            reportStatus("MP4 split error on " + source.getName() + ": " + e.getMessage());
+            return sentParts == 0 ? -1 : sentParts;
+        } finally {
+            if (muxer != null) {
+                try {
+                    muxer.stop();
+                } catch (Exception ignored) {}
+                try {
+                    muxer.release();
+                } catch (Exception ignored) {}
+            }
+            try {
+                extractor.release();
+            } catch (Exception ignored) {}
+            safeDelete(currentPartFile);
+        }
+    }
+
+    /**
+     * Fallback splitter for non-MP4 containers (MKV/AVI/WEBM) or huge audio files:
+     * slices into ≤46 MB binary parts and sends via sendDocument.
+     */
+    private int splitAndSendRawChunks(MediaStreamState state, String token, String chatId, File source) {
+        File cacheDir = new File(context.getCacheDir(), "tg_split");
+        if (!cacheDir.exists() && !cacheDir.mkdirs()) {
+            return 0;
+        }
+
+        long totalSize = source.length();
+        int totalParts = (int) Math.ceil((double) totalSize / RAW_CHUNK_BYTES);
+        int sentParts = 0;
+
+        try (InputStream in = new BufferedInputStream(new FileInputStream(source), 64 * 1024)) {
+            byte[] buf = new byte[64 * 1024];
+            for (int partIdx = 1; partIdx <= totalParts && !state.stopRequested.get() && running.get(); partIdx++) {
+                File chunkFile = new File(cacheDir, sanitizeFileStem(source.getName()) + ".part" + partIdx);
+                long written = 0L;
+                try (FileOutputStream out = new FileOutputStream(chunkFile)) {
+                    while (written < RAW_CHUNK_BYTES && !state.stopRequested.get() && running.get()) {
+                        int toRead = (int) Math.min(buf.length, RAW_CHUNK_BYTES - written);
+                        int read = in.read(buf, 0, toRead);
+                        if (read == -1) break;
+                        out.write(buf, 0, read);
+                        written += read;
+                    }
+                    out.flush();
+                }
+
+                if (written <= 0 || state.stopRequested.get() || !running.get()) {
+                    safeDelete(chunkFile);
+                    break;
+                }
+
+                String caption = source.getName() + " · Part " + partIdx + "/" + totalParts
+                        + " (" + formatBytes(written) + ")";
+                int[] outcome = uploadMediaWithRetry(state, token, chatId, chunkFile, caption, true);
+                safeDelete(chunkFile);
+
+                if (outcome[0] == 1) {
+                    sentParts++;
+                } else if (!state.stopRequested.get()) {
+                    reportStatus("Failed chunk " + partIdx + "/" + totalParts + " (HTTP " + outcome[1] + ")");
+                }
+
+                if (partIdx < totalParts && !sleepInterruptible(state.delayMs, state.stopRequested)) {
+                    break;
+                }
+            }
+        } catch (Exception e) {
+            reportStatus("Raw split error on " + source.getName() + ": " + e.getMessage());
+        }
+        return sentParts;
+    }
+
     private int[] uploadMediaWithRetry(
-            MediaKind kind,
+            MediaStreamState state,
             String token,
             String chatId,
             File file,
             String caption,
-            AtomicBoolean stopFlag) {
-        boolean isPhoto = (kind == MediaKind.PHOTO);
-        String ext = getExtension(file.getName());
-        long size = file.length();
-
+            boolean forceDocument) {
         String method;
         String fieldName;
-        if (isPhoto) {
-            if (STANDARD_SEND_PHOTO_EXT.contains(ext) && size <= MAX_PHOTO_SEND_BYTES) {
+        if (forceDocument) {
+            method = "sendDocument";
+            fieldName = "document";
+        } else if (state.kind == MediaKind.PHOTO) {
+            String ext = getExtension(file.getName());
+            if (STANDARD_SEND_PHOTO_EXT.contains(ext) && file.length() <= MAX_PHOTO_SEND_BYTES) {
                 method = "sendPhoto";
                 fieldName = "photo";
             } else {
                 method = "sendDocument";
                 fieldName = "document";
             }
-        } else {
+        } else if (state.kind == MediaKind.VIDEO) {
             method = "sendVideo";
             fieldName = "video";
+        } else {
+            method = "sendAudio";
+            fieldName = "audio";
         }
 
         for (int attempt = 0; attempt < 2; attempt++) {
-            if (stopFlag.get() || !running.get()) {
+            if (state.stopRequested.get() || !running.get()) {
                 return new int[]{0, -1};
             }
-            UploadResult res = postMultipartMedia(kind, token, chatId, method, fieldName, file, caption, stopFlag);
+            UploadResult res = postMultipartMedia(state, token, chatId, method, fieldName, file, caption);
             if (res.ok) {
                 return new int[]{1, 200};
             }
-            if (stopFlag.get() || !running.get()) {
+            if (state.stopRequested.get() || !running.get()) {
                 return new int[]{0, res.httpCode};
             }
             if (res.httpCode == 429 && res.retryAfterSec > 0 && attempt == 0) {
-                if (!sleepInterruptible((res.retryAfterSec + 1L) * 1000L, stopFlag)) {
+                if (!sleepInterruptible((res.retryAfterSec + 1L) * 1000L, state.stopRequested)) {
                     return new int[]{0, 429};
                 }
                 continue;
             }
-            if (isPhoto && "sendPhoto".equals(method) && res.httpCode == 400 && attempt == 0) {
+            if ((method.equals("sendPhoto") || method.equals("sendAudio")) && res.httpCode == 400 && attempt == 0) {
                 method = "sendDocument";
                 fieldName = "document";
                 continue;
@@ -577,17 +899,16 @@ public class TelegramBotService {
     }
 
     private UploadResult postMultipartMedia(
-            MediaKind kind,
+            MediaStreamState state,
             String token,
             String chatId,
             String method,
             String fieldName,
             File file,
-            String caption,
-            AtomicBoolean stopFlag) {
+            String caption) {
         String boundary = "----PocketCloud" + UUID.randomUUID().toString().replace("-", "");
         String safeFileName = sanitizeMultipartFilename(file.getName());
-        boolean isPhoto = (kind == MediaKind.PHOTO);
+        boolean isPhoto = (state.kind == MediaKind.PHOTO);
         HttpURLConnection conn = null;
 
         try {
@@ -600,12 +921,7 @@ public class TelegramBotService {
             conn.setReadTimeout(isPhoto ? 60_000 : 180_000);
             conn.setChunkedStreamingMode(64 * 1024);
             conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
-
-            if (isPhoto) {
-                activePhotoConn = conn;
-            } else {
-                activeVideoConn = conn;
-            }
+            state.activeConn = conn;
 
             try (OutputStream out = conn.getOutputStream()) {
                 writeFormField(out, boundary, "chat_id", chatId);
@@ -614,6 +930,9 @@ public class TelegramBotService {
                 }
                 if ("sendVideo".equals(method)) {
                     writeFormField(out, boundary, "supports_streaming", "true");
+                }
+                if ("sendAudio".equals(method)) {
+                    writeFormField(out, boundary, "title", stripExtension(file.getName()));
                 }
 
                 String fileHeader = "--" + boundary + "\r\n"
@@ -626,7 +945,7 @@ public class TelegramBotService {
                     byte[] buffer = new byte[64 * 1024];
                     int read;
                     while ((read = in.read(buffer)) != -1) {
-                        if (stopFlag.get() || !running.get()) {
+                        if (state.stopRequested.get() || !running.get()) {
                             return new UploadResult(false, -1, 0);
                         }
                         out.write(buffer, 0, read);
@@ -657,10 +976,8 @@ public class TelegramBotService {
         } catch (Exception e) {
             return new UploadResult(false, -1, 0);
         } finally {
-            if (isPhoto) {
-                if (activePhotoConn == conn) activePhotoConn = null;
-            } else {
-                if (activeVideoConn == conn) activeVideoConn = null;
+            if (state.activeConn == conn) {
+                state.activeConn = null;
             }
             if (conn != null) {
                 conn.disconnect();
@@ -681,6 +998,24 @@ public class TelegramBotService {
         return name.replaceAll("[\r\n\"\\\\]", "_");
     }
 
+    private static String sanitizeFileStem(String name) {
+        if (name == null || name.isEmpty()) return "part";
+        return name.replaceAll("[^A-Za-z0-9._-]", "_");
+    }
+
+    private static String stripExtension(String name) {
+        if (name == null) return "media";
+        int dot = name.lastIndexOf('.');
+        return dot > 0 ? name.substring(0, dot) : name;
+    }
+
+    private static void safeDelete(File file) {
+        if (file != null && file.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            file.delete();
+        }
+    }
+
     private File resolveStorageRoot() {
         File primary = new File(AppConfig.ROOT_STORAGE_PATH);
         if (primary.exists() && primary.isDirectory()) {
@@ -690,9 +1025,18 @@ public class TelegramBotService {
     }
 
     private List<File> scanMediaFiles(File root, MediaKind kind, AtomicBoolean stopFlag) {
-        boolean isPhoto = (kind == MediaKind.PHOTO);
-        Set<String> allowedExt = isPhoto ? PHOTO_EXTENSIONS : VIDEO_EXTENSIONS;
-        long minBytes = isPhoto ? MIN_PHOTO_BYTES : MIN_VIDEO_BYTES;
+        Set<String> allowedExt;
+        long minBytes;
+        if (kind == MediaKind.PHOTO) {
+            allowedExt = PHOTO_EXTENSIONS;
+            minBytes = MIN_PHOTO_BYTES;
+        } else if (kind == MediaKind.VIDEO) {
+            allowedExt = VIDEO_EXTENSIONS;
+            minBytes = MIN_VIDEO_BYTES;
+        } else {
+            allowedExt = AUDIO_EXTENSIONS;
+            minBytes = MIN_AUDIO_BYTES;
+        }
 
         List<File> found = new ArrayList<>();
         Deque<Object[]> stack = new ArrayDeque<>();
@@ -758,8 +1102,9 @@ public class TelegramBotService {
                 + "• Battery: " + escapeHtml(battery) + "\n"
                 + "• Storage Free: " + escapeHtml(storage) + "\n"
                 + "• Uptime: " + escapeHtml(uptime) + "\n"
-                + "• Photos: " + (photoRunning.get() ? "Sending" : "Idle") + "\n"
-                + "• Videos: " + (videoRunning.get() ? "Sending" : "Idle");
+                + "• Photos: " + (photoState.active.get() ? "Sending" : "Idle") + "\n"
+                + "• Videos: " + (videoState.active.get() ? "Sending" : "Idle") + "\n"
+                + "• Audio: " + (audioState.active.get() ? "Sending" : "Idle");
         sendMessageAsync(token, chatId, msg, null);
     }
 
