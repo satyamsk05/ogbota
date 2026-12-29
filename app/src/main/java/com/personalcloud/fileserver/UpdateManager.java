@@ -28,6 +28,7 @@ import org.json.JSONObject;
 import java.io.BufferedInputStream;
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -400,14 +401,21 @@ public class UpdateManager {
             return;
         }
 
-        if (!signaturesMatchInstalledApp(pm, apkFile)) {
-            showInfoDialog("Signature Mismatch",
-                    "The currently installed PocketCloud was built with a different signing key, so Android blocks updating over it.\n\n"
-                            + "Fix (one time only):\n"
-                            + "1. Download the new APK from GitHub Releases/Actions.\n"
+        String[] sigMismatch = checkSignatureMismatch(pm, apkFile);
+        if (sigMismatch != null) {
+            new MaterialAlertDialogBuilder(activity)
+                    .setTitle("Signature Mismatch")
+                    .setMessage("Android blocks updating over the currently installed PocketCloud because it was signed with a different key.\n\n"
+                            + "Installed key: " + sigMismatch[0] + "\n"
+                            + "New APK key:   " + sigMismatch[1] + "\n\n"
+                            + "One-time fix:\n"
+                            + "1. Tap \"Save to Downloads\" below.\n"
                             + "2. Uninstall the old PocketCloud app.\n"
-                            + "3. Install the new APK.\n\n"
-                            + "All future builds use the same signing key, so updates will install directly without uninstalling.");
+                            + "3. Open Files → Downloads and install the saved APK.\n\n"
+                            + "After that, future builds with the same key will update directly.")
+                    .setNegativeButton("Close", null)
+                    .setPositiveButton("Save to Downloads", (d, w) -> copyApkToPublicDownloads(apkFile))
+                    .show();
             return;
         }
 
@@ -429,8 +437,42 @@ public class UpdateManager {
         }
     }
 
+    private void copyApkToPublicDownloads(File sourceApk) {
+        executor.execute(() -> {
+            try {
+                File pubDownloads = Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_DOWNLOADS);
+                if (!pubDownloads.exists() && !pubDownloads.mkdirs()) {
+                    throw new IllegalStateException("Could not access Downloads folder.");
+                }
+                File dest = new File(pubDownloads, sourceApk.getName());
+                try (InputStream in = new BufferedInputStream(new FileInputStream(sourceApk));
+                     FileOutputStream out = new FileOutputStream(dest)) {
+                    byte[] buf = new byte[16_384];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        out.write(buf, 0, n);
+                    }
+                    out.flush();
+                }
+                showInfoDialog("Saved to Downloads",
+                        "Saved as:\nDownloads/" + dest.getName() + "\n\n"
+                                + "Now uninstall the old PocketCloud app, then open Downloads and tap this APK to install.");
+            } catch (Exception e) {
+                showInfoDialog("Save Failed",
+                        "Could not copy APK to Downloads: "
+                                + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage())
+                                + "\n\nYou can also download it directly from GitHub Releases.");
+            }
+        });
+    }
+
+    /**
+     * Returns null when signatures match (or cannot be inspected), or
+     * a 2-element array [installedShortHex, archiveShortHex] on mismatch.
+     */
     @SuppressWarnings("deprecation")
-    private boolean signaturesMatchInstalledApp(PackageManager pm, File apkFile) {
+    private String[] checkSignatureMismatch(PackageManager pm, File apkFile) {
         try {
             int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
                     ? PackageManager.GET_SIGNING_CERTIFICATES
@@ -439,18 +481,30 @@ public class UpdateManager {
             PackageInfo installed = pm.getPackageInfo(activity.getPackageName(), flags);
             PackageInfo archive = pm.getPackageArchiveInfo(apkFile.getAbsolutePath(), flags);
             if (installed == null || archive == null) {
-                return true;
+                return null;
             }
 
             byte[] installedDigest = primarySignatureDigest(installed);
             byte[] archiveDigest = primarySignatureDigest(archive);
             if (installedDigest == null || archiveDigest == null) {
-                return true;
+                return null;
             }
-            return Arrays.equals(installedDigest, archiveDigest);
+            if (Arrays.equals(installedDigest, archiveDigest)) {
+                return null;
+            }
+            return new String[]{shortHex(installedDigest), shortHex(archiveDigest)};
         } catch (Exception ignored) {
-            return true;
+            return null;
         }
+    }
+
+    private static String shortHex(byte[] bytes) {
+        StringBuilder sb = new StringBuilder();
+        int len = Math.min(bytes.length, 6);
+        for (int i = 0; i < len; i++) {
+            sb.append(String.format(Locale.US, "%02X", bytes[i]));
+        }
+        return sb.toString();
     }
 
     @SuppressWarnings("deprecation")
@@ -459,9 +513,10 @@ public class UpdateManager {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             SigningInfo signingInfo = info.signingInfo;
             if (signingInfo != null) {
-                sigs = signingInfo.hasMultipleSigners()
-                        ? signingInfo.getApkContentsSigners()
-                        : signingInfo.getSigningCertificateHistory();
+                sigs = signingInfo.getApkContentsSigners();
+                if (sigs == null || sigs.length == 0) {
+                    sigs = signingInfo.getSigningCertificateHistory();
+                }
             }
         } else {
             sigs = info.signatures;

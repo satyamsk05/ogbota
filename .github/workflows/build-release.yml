@@ -12,6 +12,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: pocketcloud-apk-build
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -100,11 +104,14 @@ jobs:
           fi
 
       - name: Restore persistent debug keystore
+        id: cache_ks
         if: steps.sign.outputs.use_custom != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ~/.android/debug.keystore
           key: pocketcloud-debug-keystore-v1
+          restore-keys: |
+            pocketcloud-debug-keystore-
 
       - name: Ensure debug keystore exists
         if: steps.sign.outputs.use_custom != 'true'
@@ -121,6 +128,15 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
+          echo "Debug keystore SHA-256:"
+          keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA256:|Valid from:" || true
+
+      - name: Save persistent debug keystore
+        if: steps.sign.outputs.use_custom != 'true' && steps.cache_ks.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: pocketcloud-debug-keystore-v1
 
       - name: Build Debug APK
         env:
