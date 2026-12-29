@@ -1,1 +1,1 @@
-# GitHub Actions downloads cloudflared-linux-arm64 here as libcloudflared.so before building.
+# GitHub Actions downloads ngrok-v3-stable-linux-arm64 here as libngrok.so before building.

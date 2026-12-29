@@ -100,12 +100,17 @@ android {
 
     packaging {
         jniLibs {
-            // Required so Android extracts libcloudflared.so with execute (+x) permissions
+            // Required so Android extracts libngrok.so with execute (+x) permissions
             // into nativeLibraryDir, allowing ProcessBuilder execution under W^X rules.
             useLegacyPackaging = true
         }
         resources {
-            excludes += '/META-INF/{AL2.0,LGPL2.1}'
+            excludes += [
+                '/META-INF/{AL2.0,LGPL2.1}',
+                '/META-INF/*.kotlin_module',
+                '/META-INF/*.version',
+                'DebugProbesKt.bin'
+            ]
         }
     }
 }
@@ -113,7 +118,6 @@ android {
 dependencies {
     implementation 'androidx.appcompat:appcompat:1.6.1'
     implementation 'com.google.android.material:material:1.11.0'
-    implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
     implementation 'androidx.core:core:1.13.1'
     implementation 'org.nanohttpd:nanohttpd:2.3.1'
 }

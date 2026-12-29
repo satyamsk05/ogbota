@@ -245,7 +245,7 @@ public class CloudServerService extends Service
             if (fileServer == null || !fileServer.isAlive()) {
                 restartServerAndTunnel();
             } else {
-                appendDiag("Restarting Cloudflare tunnel...");
+                appendDiag("Restarting Ngrok tunnel...");
                 updateState(ServerState.STARTING, null, "Generating fresh tunnel link…");
                 tunnelManager.start(AppConfig.SERVER_PORT);
             }

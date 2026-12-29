@@ -49,15 +49,6 @@ jobs:
         with:
           gradle-version: "8.6"
 
-      - name: Download cloudflared ARM64 binary
-        run: |
-          mkdir -p app/src/main/jniLibs/arm64-v8a
-          curl -fsSL \
-            "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64" \
-            -o app/src/main/jniLibs/arm64-v8a/libcloudflared.so
-          chmod +x app/src/main/jniLibs/arm64-v8a/libcloudflared.so
-          ls -lh app/src/main/jniLibs/arm64-v8a/libcloudflared.so
-
       - name: Download ngrok ARM64 binary
         run: |
           mkdir -p app/src/main/jniLibs/arm64-v8a /tmp/ngrok

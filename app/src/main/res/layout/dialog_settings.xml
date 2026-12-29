@@ -66,9 +66,9 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            android:hint="Ngrok Authtoken (recommended)"
+            android:hint="Ngrok Authtoken (for web link)"
             app:endIconMode="password_toggle"
-            app:helperText="Bypasses ISP blocks on trycloudflare.com">
+            app:helperText="Optional — Telegram photo/video works even without Ngrok">
 
             <com.google.android.material.textfield.TextInputEditText
                 android:id="@+id/etNgrokToken"

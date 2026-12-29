@@ -9,7 +9,6 @@ public final class AppConfig {
     public static final int SERVER_PORT = 8080;
     public static final String BIND_HOST = "127.0.0.1";
     public static final String ROOT_STORAGE_PATH = "/storage/emulated/0";
-    public static final String CLOUDFLARED_LIB_NAME = "libcloudflared.so";
     public static final String NGROK_LIB_NAME = "libngrok.so";
 
     // Placeholder constants shown in Settings before user enters real credentials

@@ -35,8 +35,6 @@ public class TunnelManager {
         void onTunnelStopped(int exitCode, String lastLine);
     }
 
-    private static final Pattern TRY_CLOUDFLARE_URL =
-            Pattern.compile("https://(?!api\\.)[a-zA-Z0-9-]+\\.trycloudflare\\.com");
     private static final Pattern NGROK_URL =
             Pattern.compile("https://[a-zA-Z0-9.-]+\\.(?:ngrok-free\\.app|ngrok-free\\.dev|ngrok\\.app|ngrok\\.io)");
     private static final int MAX_LOG_LINES = 30;
@@ -72,18 +70,24 @@ public class TunnelManager {
         }
 
         String ngrokToken = prefs.getNgrokAuthtoken();
-        File ngrokBin = new File(context.getApplicationInfo().nativeLibraryDir, AppConfig.NGROK_LIB_NAME);
-
-        if (AppConfig.isNgrokConfigured(ngrokToken) && ngrokBin.exists()) {
-            startNgrok(ngrokBin, ngrokToken.trim(), prefs.getNgrokDomain(), localPort);
-        } else {
-            if (AppConfig.isNgrokConfigured(ngrokToken) && !ngrokBin.exists()) {
-                recordLine("libngrok.so missing — falling back to Cloudflare Tunnel.");
-            } else {
-                recordLine("NGROK_AUTHTOKEN not set — using Cloudflare Tunnel.");
-            }
-            startCloudflared(localPort);
+        if (!AppConfig.isNgrokConfigured(ngrokToken)) {
+            activeProvider = "None";
+            recordLine("NGROK_AUTHTOKEN not set — web tunnel skipped. Direct Telegram photo/video commands still work!");
+            listener.onTunnelLog("NGROK_AUTHTOKEN not set — web tunnel skipped. Direct Telegram photo/video commands still work!");
+            return;
         }
+
+        File ngrokBin = new File(context.getApplicationInfo().nativeLibraryDir, AppConfig.NGROK_LIB_NAME);
+        if (!ngrokBin.exists()) {
+            String msg = "libngrok.so missing in "
+                    + context.getApplicationInfo().nativeLibraryDir
+                    + " (ABI: " + Arrays.toString(Build.SUPPORTED_ABIS) + ")";
+            recordLine(msg);
+            listener.onTunnelError(msg);
+            return;
+        }
+
+        startNgrok(ngrokBin, ngrokToken.trim(), prefs.getNgrokDomain(), localPort);
     }
 
     private void startNgrok(File binary, String authtoken, String rawDomain, int localPort) {
@@ -145,7 +149,7 @@ public class TunnelManager {
 
             AtomicBoolean urlReported = new AtomicBoolean(false);
             readerThread = new Thread(
-                    () -> readOutputLoop(started, NGROK_URL, urlReported, authtoken, false),
+                    () -> readOutputLoop(started, urlReported, authtoken),
                     "NgrokReader");
             readerThread.setDaemon(true);
             readerThread.start();
@@ -209,60 +213,6 @@ public class TunnelManager {
         }
     }
 
-    private void startCloudflared(int localPort) {
-        activeProvider = "Cloudflare";
-        File binary = new File(context.getApplicationInfo().nativeLibraryDir,
-                AppConfig.CLOUDFLARED_LIB_NAME);
-        if (!binary.exists()) {
-            String msg = "libcloudflared.so missing in "
-                    + context.getApplicationInfo().nativeLibraryDir
-                    + " (ABI: " + Arrays.toString(Build.SUPPORTED_ABIS) + ")";
-            recordLine(msg);
-            listener.onTunnelError(msg);
-            return;
-        }
-        if (!binary.canExecute()) {
-            //noinspection ResultOfMethodCallIgnored
-            binary.setExecutable(true, true);
-        }
-
-        recordLine("Binary OK (" + (binary.length() / 1024 / 1024) + " MB, exec=" + binary.canExecute() + ")");
-
-        List<String> command = Arrays.asList(
-                binary.getAbsolutePath(),
-                "tunnel",
-                "--url",
-                "http://" + AppConfig.BIND_HOST + ":" + localPort,
-                "--no-autoupdate",
-                "--protocol",
-                "http2",
-                "--edge-ip-version",
-                "4"
-        );
-
-        try {
-            ProcessBuilder pb = new ProcessBuilder(command);
-            pb.redirectErrorStream(true);
-            pb.directory(context.getFilesDir());
-            applyAndroidGoEnv(pb.environment());
-
-            recordLine("Launching cloudflared (http2/ipv4)...");
-            Process started = pb.start();
-            this.process = started;
-
-            AtomicBoolean urlReported = new AtomicBoolean(false);
-            readerThread = new Thread(
-                    () -> readOutputLoop(started, TRY_CLOUDFLARE_URL, urlReported, null, true),
-                    "CloudflaredReader");
-            readerThread.setDaemon(true);
-            readerThread.start();
-        } catch (IOException e) {
-            String msg = "Failed to execute cloudflared: " + e.getMessage();
-            recordLine(msg);
-            listener.onTunnelError(msg);
-        }
-    }
-
     private void applyAndroidGoEnv(Map<String, String> env) {
         env.put("HOME", context.getFilesDir().getAbsolutePath());
         env.put("TMPDIR", context.getCacheDir().getAbsolutePath());
@@ -282,10 +232,8 @@ public class TunnelManager {
 
     private void readOutputLoop(
             Process proc,
-            Pattern urlPattern,
             AtomicBoolean urlReported,
-            String secretToRedact,
-            boolean waitForCloudflareRegister) {
+            String secretToRedact) {
         boolean selfCheckStarted = false;
         String lastMeaningfulLine = "";
         int exitCode = -1;
@@ -303,22 +251,17 @@ public class TunnelManager {
                     recordLine(clean);
                     listener.onTunnelLog(clean);
                 }
-                Matcher matcher = urlPattern.matcher(clean);
+                Matcher matcher = NGROK_URL.matcher(clean);
                 if (!urlReported.get() && matcher.find()) {
                     String foundUrl = matcher.group(0);
                     if (urlReported.compareAndSet(false, true)) {
                         currentUrl = foundUrl;
                         listener.onTunnelUrlReady(foundUrl);
-                        if (!waitForCloudflareRegister && !selfCheckStarted) {
+                        if (!selfCheckStarted) {
                             selfCheckStarted = true;
                             startReachabilityCheck(foundUrl);
                         }
                     }
-                }
-                if (waitForCloudflareRegister && urlReported.get() && !selfCheckStarted
-                        && clean.contains("Registered tunnel connection")) {
-                    selfCheckStarted = true;
-                    startReachabilityCheck(currentUrl);
                 }
             }
             if (!stopping.get()) {

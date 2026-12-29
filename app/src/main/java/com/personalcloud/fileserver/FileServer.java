@@ -591,8 +591,7 @@ public class FileServer extends NanoHTTPD {
 
     private static boolean isTunnelHostname(String host) {
         if (host == null || host.isEmpty()) return false;
-        return host.endsWith(".trycloudflare.com")
-                || host.endsWith(".ngrok-free.app")
+        return host.endsWith(".ngrok-free.app")
                 || host.endsWith(".ngrok-free.dev")
                 || host.endsWith(".ngrok.app")
                 || host.endsWith(".ngrok.io");

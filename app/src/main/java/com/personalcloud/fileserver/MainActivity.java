@@ -373,7 +373,7 @@ public class MainActivity extends AppCompatActivity {
                 prefs.getTelegramBotToken(), prefs.getTelegramChatId());
         boolean ngrokReady = AppConfig.isNgrokConfigured(prefs.getNgrokAuthtoken());
         tvTelegramSummary.setText("Telegram Bot: " + (tgReady ? "Configured" : "Not configured")
-                + "  ·  Tunnel: " + (ngrokReady ? "Ngrok" : "Cloudflare"));
+                + "  ·  Tunnel: " + (ngrokReady ? "Ngrok" : "Not configured"));
 
         String repo = prefs.getGithubRepo();
         boolean repoReady = AppConfig.isValidGithubRepo(repo);
