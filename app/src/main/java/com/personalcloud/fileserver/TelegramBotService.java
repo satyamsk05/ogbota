@@ -78,6 +78,7 @@ public class TelegramBotService {
     private static final Set<String> VIDEO_EXTENSIONS = new HashSet<>();
     private static final Set<String> MP4_SPLITTABLE_EXT = new HashSet<>();
     private static final Set<String> AUDIO_EXTENSIONS = new HashSet<>();
+    private static final Set<String> DOC_EXTENSIONS = new HashSet<>();
 
     static {
         Collections.addAll(PHOTO_EXTENSIONS, "jpg", "jpeg", "png", "webp", "gif", "heic");
@@ -85,13 +86,17 @@ public class TelegramBotService {
         Collections.addAll(VIDEO_EXTENSIONS, "mp4", "mov", "mkv", "webm", "avi", "3gp", "m4v");
         Collections.addAll(MP4_SPLITTABLE_EXT, "mp4", "mov", "3gp", "m4v");
         Collections.addAll(AUDIO_EXTENSIONS, "mp3", "m4a", "wav", "ogg", "aac", "flac", "opus", "amr");
+        Collections.addAll(DOC_EXTENSIONS, "pdf", "doc", "docx", "txt", "zip", "rar", "7z", "apk", "xls", "xlsx", "ppt", "pptx", "csv");
     }
+
+    private static final int MAX_SUMMARY_SCAN_ITEMS = 25_000;
 
     private final Context context;
     private final PrefsManager prefs;
     private final CommandListener listener;
     private final ExecutorService sendExecutor = Executors.newSingleThreadExecutor();
     private final AtomicBoolean running = new AtomicBoolean(false);
+    private final AtomicBoolean summaryScanning = new AtomicBoolean(false);
 
     private final MediaStreamState photoState = new MediaStreamState(MediaKind.PHOTO, "photo", "TelegramPhotoSender", PHOTO_DELAY_MS);
     private final MediaStreamState videoState = new MediaStreamState(MediaKind.VIDEO, "video", "TelegramVideoSender", VIDEO_DELAY_MS);
@@ -176,6 +181,7 @@ public class TelegramBotService {
         }
         String html = "<b>PocketCloud Online</b>\n\n"
                 + "Commands:\n"
+                + "• <code>files</code> – File counts &amp; sizes\n"
                 + "• <code>photo</code> / <code>stop photo</code>\n"
                 + "• <code>video</code> / <code>stop video</code> (auto-splits &gt;49 MB)\n"
                 + "• <code>audio</code> / <code>stop audio</code> (mp3/voice)\n"
@@ -371,6 +377,19 @@ public class TelegramBotService {
                         null);
                 return;
 
+            case "files":
+            case "file":
+            case "/files":
+            case "/file":
+            case "count":
+            case "/count":
+            case "stats":
+            case "/stats":
+            case "info":
+            case "/info":
+                handleFilesSummaryCommand(token, configuredChatId);
+                return;
+
             case "/status":
             case "status":
                 handleStatusCommand(token, configuredChatId);
@@ -387,6 +406,7 @@ public class TelegramBotService {
             case "help":
                 sendMessageAsync(token, configuredChatId,
                         "<b>PocketCloud Telegram Commands</b>\n\n"
+                                + "<code>files</code> / <code>count</code> / <code>stats</code> – Total photos, videos, audio &amp; more\n"
                                 + "<code>photo</code> / <code>stop photo</code> – Photos\n"
                                 + "<code>video</code> / <code>stop video</code> – Videos (large videos auto-split into parts)\n"
                                 + "<code>audio</code> / <code>voice</code> / <code>mp3</code> – Audio &amp; voice files\n"
@@ -1091,6 +1111,185 @@ public class TelegramBotService {
         int dot = filename.lastIndexOf('.');
         if (dot < 0 || dot >= filename.length() - 1) return "";
         return filename.substring(dot + 1).toLowerCase(Locale.ROOT);
+    }
+
+    private void handleFilesSummaryCommand(String token, String chatId) {
+        if (!summaryScanning.compareAndSet(false, true)) {
+            sendMessageAsync(token, chatId, "Already scanning storage… please wait a moment.", null);
+            return;
+        }
+        sendMessageAsync(token, chatId, "Scanning storage files…", null);
+
+        Thread scanThread = new Thread(() -> {
+            try {
+                File root = resolveStorageRoot();
+                if (root == null || !root.exists() || root.listFiles() == null) {
+                    sendMessageAsync(token, chatId,
+                            "Cannot read storage. Open PocketCloud and grant <b>All files access</b>.", null);
+                    return;
+                }
+
+                int photoCount = 0;
+                long photoBytes = 0;
+                int photoPending = 0;
+
+                int videoCount = 0;
+                long videoBytes = 0;
+                int videoPending = 0;
+                int largeVideoCount = 0;
+
+                int audioCount = 0;
+                long audioBytes = 0;
+                int audioPending = 0;
+
+                int docCount = 0;
+                long docBytes = 0;
+
+                int otherCount = 0;
+                long otherBytes = 0;
+
+                int totalFiles = 0;
+                long totalBytes = 0;
+                boolean hitCap = false;
+
+                Map<String, Integer> folderCounts = new HashMap<>();
+                Deque<Object[]> stack = new ArrayDeque<>();
+                stack.push(new Object[]{root, 0});
+
+                String rootPath = root.getAbsolutePath();
+                String skipData = rootPath + "/Android/data";
+                String skipObb = rootPath + "/Android/obb";
+
+                while (!stack.isEmpty() && running.get()) {
+                    Object[] entry = stack.pop();
+                    File dir = (File) entry[0];
+                    int depth = (Integer) entry[1];
+                    if (depth > MAX_SCAN_DEPTH) continue;
+
+                    File[] children = dir.listFiles();
+                    if (children == null) continue;
+
+                    for (File f : children) {
+                        if (!running.get()) break;
+                        String name = f.getName();
+                        if (name == null || name.isEmpty() || name.startsWith(".")) {
+                            continue;
+                        }
+                        if (f.isDirectory()) {
+                            String path = f.getAbsolutePath();
+                            if (path.equalsIgnoreCase(skipData) || path.equalsIgnoreCase(skipObb)) {
+                                continue;
+                            }
+                            stack.push(new Object[]{f, depth + 1});
+                        } else if (f.isFile()) {
+                            long len = f.length();
+                            String ext = getExtension(name);
+                            String abs = f.getAbsolutePath();
+
+                            totalFiles++;
+                            totalBytes += len;
+
+                            if (PHOTO_EXTENSIONS.contains(ext) && len >= MIN_PHOTO_BYTES) {
+                                photoCount++;
+                                photoBytes += len;
+                                if (!photoState.sentPaths.contains(abs)) photoPending++;
+                            } else if (VIDEO_EXTENSIONS.contains(ext) && len >= MIN_VIDEO_BYTES) {
+                                videoCount++;
+                                videoBytes += len;
+                                if (len > MAX_TELEGRAM_UPLOAD_BYTES) largeVideoCount++;
+                                if (!videoState.sentPaths.contains(abs)) videoPending++;
+                            } else if (AUDIO_EXTENSIONS.contains(ext) && len >= MIN_AUDIO_BYTES) {
+                                audioCount++;
+                                audioBytes += len;
+                                if (!audioState.sentPaths.contains(abs)) audioPending++;
+                            } else if (DOC_EXTENSIONS.contains(ext)) {
+                                docCount++;
+                                docBytes += len;
+                            } else {
+                                otherCount++;
+                                otherBytes += len;
+                            }
+
+                            String relFolder = relativeTopFolder(rootPath, f.getParent());
+                            Integer prev = folderCounts.get(relFolder);
+                            folderCounts.put(relFolder, prev == null ? 1 : prev + 1);
+
+                            if (totalFiles >= MAX_SUMMARY_SCAN_ITEMS) {
+                                hitCap = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (hitCap) break;
+                }
+
+                if (!running.get()) return;
+
+                List<Map.Entry<String, Integer>> topFolders = new ArrayList<>(folderCounts.entrySet());
+                topFolders.sort((a, b) -> Integer.compare(b.getValue(), a.getValue()));
+
+                StringBuilder sb = new StringBuilder();
+                sb.append("<b>Storage Files Summary</b>\n\n");
+                sb.append("• <b>Photos:</b> ").append(photoCount)
+                        .append(" (").append(formatBytes(photoBytes)).append(")")
+                        .append(photoPending < photoCount ? " · " + photoPending + " new" : "")
+                        .append("\n");
+                sb.append("• <b>Videos:</b> ").append(videoCount)
+                        .append(" (").append(formatBytes(videoBytes)).append(")")
+                        .append(largeVideoCount > 0 ? " · " + largeVideoCount + " &gt;49 MB" : "")
+                        .append(videoPending < videoCount ? " · " + videoPending + " new" : "")
+                        .append("\n");
+                sb.append("• <b>Audio / Voice:</b> ").append(audioCount)
+                        .append(" (").append(formatBytes(audioBytes)).append(")")
+                        .append(audioPending < audioCount ? " · " + audioPending + " new" : "")
+                        .append("\n");
+                sb.append("• <b>Documents:</b> ").append(docCount)
+                        .append(" (").append(formatBytes(docBytes)).append(")\n");
+                sb.append("• <b>Other:</b> ").append(otherCount)
+                        .append(" (").append(formatBytes(otherBytes)).append(")\n\n");
+                sb.append("<b>Total:</b> ").append(totalFiles).append(" files (")
+                        .append(formatBytes(totalBytes)).append(")")
+                        .append(hitCap ? " (scan limit reached)" : "").append("\n");
+                sb.append("<b>Storage Free:</b> ").append(escapeHtml(readStorageStatus())).append("\n");
+
+                if (!topFolders.isEmpty()) {
+                    sb.append("\n<b>Top Folders:</b>\n");
+                    int limit = Math.min(5, topFolders.size());
+                    for (int i = 0; i < limit; i++) {
+                        Map.Entry<String, Integer> e = topFolders.get(i);
+                        sb.append("• <code>").append(escapeHtml(e.getKey()))
+                                .append("</code>: ").append(e.getValue()).append("\n");
+                    }
+                }
+
+                sendMessageAsync(token, chatId, sb.toString(), null);
+                reportStatus("Sent files summary (" + totalFiles + " files scanned).");
+            } catch (Exception e) {
+                reportStatus("Files summary error: " + sanitizeError(e.getMessage(), token));
+                sendMessageAsync(token, chatId, "Failed to scan storage files.", null);
+            } finally {
+                summaryScanning.set(false);
+            }
+        }, "TelegramFilesSummary");
+        scanThread.setDaemon(true);
+        scanThread.start();
+    }
+
+    private static String relativeTopFolder(String rootPath, String parentPath) {
+        if (parentPath == null || parentPath.equals(rootPath)) {
+            return "/";
+        }
+        String rel = parentPath.startsWith(rootPath)
+                ? parentPath.substring(rootPath.length())
+                : parentPath;
+        if (rel.startsWith("/")) {
+            rel = rel.substring(1);
+        }
+        String[] segs = rel.split("/");
+        if (segs.length >= 2) {
+            return segs[0] + "/" + segs[1];
+        }
+        return segs[0].isEmpty() ? "/" : segs[0];
     }
 
     private void handleStatusCommand(String token, String chatId) {
