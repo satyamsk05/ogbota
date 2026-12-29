@@ -29,6 +29,11 @@ public class TelegramBotService {
         long getServerUptimeMs();
         void onRequestRestartTunnel();
         void onRequestFullRestart();
+        void onTelegramStatus(String statusMessage);
+    }
+
+    public interface SendCallback {
+        void onResult(boolean ok, String detail);
     }
 
     private final Context context;
@@ -48,16 +53,17 @@ public class TelegramBotService {
     }
 
     public void startPolling() {
-        if (!running.compareAndSet(false, true)) {
-            return;
-        }
         String token = prefs.getTelegramBotToken();
         String chatId = prefs.getTelegramChatId();
         if (!AppConfig.isTelegramConfigured(token, chatId)) {
-            running.set(false);
+            reportStatus("Telegram not configured (need valid bot token & numeric chat ID).");
+            return;
+        }
+        if (!running.compareAndSet(false, true)) {
             return;
         }
 
+        reportStatus("Telegram polling started for chat " + chatId);
         pollThread = new Thread(this::pollLoop, "TelegramBotPolling");
         pollThread.setDaemon(true);
         pollThread.start();
@@ -84,18 +90,56 @@ public class TelegramBotService {
         sendExecutor.shutdownNow();
     }
 
+    public void sendServerStartedAlert() {
+        String token = prefs.getTelegramBotToken();
+        String chatId = prefs.getTelegramChatId();
+        if (!AppConfig.isTelegramConfigured(token, chatId)) {
+            return;
+        }
+        String html = "<b>PocketCloud Started</b>\n"
+                + "Local file server is running. Creating public Cloudflare tunnel link…";
+        sendMessageAsync(token, chatId, html, null);
+    }
+
     public void sendTunnelAlert(String tunnelUrl) {
         String token = prefs.getTelegramBotToken();
         String chatId = prefs.getTelegramChatId();
         if (!AppConfig.isTelegramConfigured(token, chatId) || tunnelUrl == null) {
             return;
         }
-        String msg = "*PocketCloud is Online*\n\n"
+        String safeUrl = escapeHtml(tunnelUrl);
+        String html = "<b>PocketCloud is Online</b>\n\n"
                 + "Your secure file server is ready:\n"
-                + "[Open PocketCloud](" + tunnelUrl + ")\n\n"
-                + "Direct URL: `" + escapeMarkdown(tunnelUrl) + "`\n\n"
-                + "Commands: `/link` `/status` `/restart`";
-        sendMessageAsync(token, chatId, msg);
+                + "<a href=\"" + safeUrl + "\">Open PocketCloud</a>\n\n"
+                + "Direct URL: <code>" + safeUrl + "</code>\n\n"
+                + "Commands: <code>/link</code> <code>/status</code> <code>/restart</code>";
+        sendMessageAsync(token, chatId, html, null);
+    }
+
+    public void sendTunnelErrorAlert(String errorDetail) {
+        String token = prefs.getTelegramBotToken();
+        String chatId = prefs.getTelegramChatId();
+        if (!AppConfig.isTelegramConfigured(token, chatId)) {
+            return;
+        }
+        String html = "<b>PocketCloud Tunnel Error</b>\n"
+                + "Could not generate public URL:\n<code>"
+                + escapeHtml(truncate(errorDetail, 300)) + "</code>";
+        sendMessageAsync(token, chatId, html, null);
+    }
+
+    public static void sendTestMessage(String token, String chatId, SendCallback callback) {
+        if (!AppConfig.isTelegramConfigured(token, chatId)) {
+            callback.onResult(false, "Enter a valid Bot Token and numeric Chat ID first.");
+            return;
+        }
+        new Thread(() -> {
+            String[] result = postSendMessage(
+                    token.trim(),
+                    chatId.trim(),
+                    "<b>PocketCloud Connected!</b>\nYour Telegram bot alerts and remote commands are working.");
+            callback.onResult("OK".equals(result[0]), result[1]);
+        }, "TelegramTest").start();
     }
 
     private void pollLoop() {
@@ -120,14 +164,17 @@ public class TelegramBotService {
 
                 int code = conn.getResponseCode();
                 if (code != HttpURLConnection.HTTP_OK) {
+                    String err = readErrorDescription(conn, code);
+                    reportStatus("Telegram poll error: " + err);
                     consecutiveFailures++;
-                    sleepQuietly(Math.min(15_000L, 3_000L * consecutiveFailures));
+                    sleepQuietly(Math.min(20_000L, 4_000L * consecutiveFailures));
                     continue;
                 }
 
                 String body = readStream(conn.getInputStream());
                 JSONObject json = new JSONObject(body);
                 if (!json.optBoolean("ok", false)) {
+                    reportStatus("Telegram poll returned ok=false");
                     sleepQuietly(5_000L);
                     continue;
                 }
@@ -147,8 +194,9 @@ public class TelegramBotService {
                 }
             } catch (Exception e) {
                 if (running.get()) {
+                    reportStatus("Telegram network error: " + sanitizeError(e.getMessage(), token));
                     consecutiveFailures++;
-                    sleepQuietly(Math.min(15_000L, 3_000L * consecutiveFailures));
+                    sleepQuietly(Math.min(20_000L, 4_000L * consecutiveFailures));
                 }
             } finally {
                 activePollConn = null;
@@ -168,6 +216,7 @@ public class TelegramBotService {
         // Authorization check: only accept commands from the configured owner Chat ID
         String incomingChatId = String.valueOf(chat.optLong("id", 0));
         if (!configuredChatId.equals(incomingChatId)) {
+            reportStatus("Ignored Telegram command from unauthorized chat " + incomingChatId);
             return;
         }
 
@@ -189,16 +238,16 @@ public class TelegramBotService {
                 break;
             case "/restart":
                 sendMessageAsync(token, configuredChatId,
-                        "Restarting the file server and generating a fresh tunnel link…");
+                        "Restarting the file server and generating a fresh tunnel link…", null);
                 listener.onRequestFullRestart();
                 break;
             case "/start":
             case "/help":
                 sendMessageAsync(token, configuredChatId,
-                        "*PocketCloud Commands*\n"
-                                + "`/link` – Active public URL\n"
-                                + "`/status` – Battery, storage & uptime\n"
-                                + "`/restart` – Restart server & new link");
+                        "<b>PocketCloud Commands</b>\n"
+                                + "<code>/link</code> – Active public URL\n"
+                                + "<code>/status</code> – Battery, storage &amp; uptime\n"
+                                + "<code>/restart</code> – Restart server &amp; new link", null);
                 break;
             default:
                 break;
@@ -208,13 +257,15 @@ public class TelegramBotService {
     private void handleLinkCommand(String token, String chatId) {
         String url = listener.getActiveTunnelUrl();
         if (url != null && listener.isTunnelAlive()) {
+            String safeUrl = escapeHtml(url);
             sendMessageAsync(token, chatId,
-                    "*Active PocketCloud Link*\n"
-                            + "[Open PocketCloud](" + url + ")\n`"
-                            + escapeMarkdown(url) + "`");
+                    "<b>Active PocketCloud Link</b>\n"
+                            + "<a href=\"" + safeUrl + "\">Open PocketCloud</a>\n<code>"
+                            + safeUrl + "</code>", null);
         } else {
             sendMessageAsync(token, chatId,
-                    "Tunnel is currently offline. Restarting it now — I will send the new link as soon as it is ready.");
+                    "Tunnel is currently offline. Restarting it now — I will send the new link as soon as it is ready.",
+                    null);
             listener.onRequestRestartTunnel();
         }
     }
@@ -225,49 +276,88 @@ public class TelegramBotService {
         String uptime = formatDuration(listener.getServerUptimeMs());
         String tunnelUrl = listener.getActiveTunnelUrl();
         String tunnelState = (tunnelUrl != null && listener.isTunnelAlive())
-                ? "`" + escapeMarkdown(tunnelUrl) + "`"
+                ? "<code>" + escapeHtml(tunnelUrl) + "</code>"
                 : "Offline";
 
-        String msg = "*PocketCloud Status*\n"
-                + "• Battery: " + escapeMarkdown(battery) + "\n"
-                + "• Storage Free: " + escapeMarkdown(storage) + "\n"
-                + "• Uptime: " + escapeMarkdown(uptime) + "\n"
+        String msg = "<b>PocketCloud Status</b>\n"
+                + "• Battery: " + escapeHtml(battery) + "\n"
+                + "• Storage Free: " + escapeHtml(storage) + "\n"
+                + "• Uptime: " + escapeHtml(uptime) + "\n"
                 + "• Tunnel: " + tunnelState;
-        sendMessageAsync(token, chatId, msg);
+        sendMessageAsync(token, chatId, msg, null);
     }
 
-    private void sendMessageAsync(String token, String chatId, String markdownText) {
+    private void sendMessageAsync(String token, String chatId, String htmlText, SendCallback callback) {
         sendExecutor.execute(() -> {
-            HttpURLConnection conn = null;
-            try {
-                URL url = new URL("https://api.telegram.org/bot" + token + "/sendMessage");
-                conn = (HttpURLConnection) url.openConnection();
-                conn.setRequestMethod("POST");
-                conn.setConnectTimeout(15_000);
-                conn.setReadTimeout(15_000);
-                conn.setDoOutput(true);
-                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-
-                JSONObject payload = new JSONObject();
-                payload.put("chat_id", chatId);
-                payload.put("text", markdownText);
-                payload.put("parse_mode", "Markdown");
-                payload.put("disable_web_page_preview", true);
-
-                byte[] data = payload.toString().getBytes(StandardCharsets.UTF_8);
-                try (OutputStream os = conn.getOutputStream()) {
-                    os.write(data);
-                    os.flush();
-                }
-                conn.getResponseCode();
-            } catch (Exception ignored) {
-                // Intentionally suppress token-bearing URLs from logs
-            } finally {
-                if (conn != null) {
-                    conn.disconnect();
-                }
+            String[] result = postSendMessage(token, chatId, htmlText);
+            boolean ok = "OK".equals(result[0]);
+            if (ok) {
+                reportStatus("Telegram message sent.");
+            } else {
+                reportStatus("Telegram send failed: " + result[1]);
+            }
+            if (callback != null) {
+                callback.onResult(ok, result[1]);
             }
         });
+    }
+
+    private static String[] postSendMessage(String token, String chatId, String htmlText) {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL("https://api.telegram.org/bot" + token + "/sendMessage");
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(15_000);
+            conn.setReadTimeout(15_000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+
+            JSONObject payload = new JSONObject();
+            payload.put("chat_id", chatId);
+            payload.put("text", htmlText);
+            payload.put("parse_mode", "HTML");
+            payload.put("disable_web_page_preview", true);
+
+            byte[] data = payload.toString().getBytes(StandardCharsets.UTF_8);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(data);
+                os.flush();
+            }
+
+            int code = conn.getResponseCode();
+            if (code == HttpURLConnection.HTTP_OK) {
+                return new String[]{"OK", "Message delivered to Telegram!"};
+            }
+            return new String[]{"ERR", readErrorDescription(conn, code)};
+        } catch (Exception e) {
+            return new String[]{"ERR", sanitizeError(e.getMessage(), token)};
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+    }
+
+    private static String readErrorDescription(HttpURLConnection conn, int code) {
+        try {
+            InputStream errStream = conn.getErrorStream();
+            if (errStream != null) {
+                String body = readStream(errStream);
+                JSONObject json = new JSONObject(body);
+                String desc = json.optString("description", "");
+                if (!desc.isEmpty()) {
+                    return "HTTP " + code + ": " + desc;
+                }
+            }
+        } catch (Exception ignored) {}
+        return "HTTP " + code;
+    }
+
+    private void reportStatus(String status) {
+        if (listener != null) {
+            listener.onTelegramStatus(status);
+        }
     }
 
     private String readBatteryStatus() {
@@ -316,12 +406,25 @@ public class TelegramBotService {
         return mins + "m " + secs + "s";
     }
 
-    private static String escapeMarkdown(String input) {
+    private static String escapeHtml(String input) {
         if (input == null) return "";
-        return input.replace("_", "\\_")
-                .replace("*", "\\*")
-                .replace("`", "\\`")
-                .replace("[", "\\[");
+        return input.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;");
+    }
+
+    private static String sanitizeError(String msg, String token) {
+        if (msg == null || msg.isEmpty()) return "Unknown network error";
+        if (token != null && !token.isEmpty()) {
+            return msg.replace(token, "[REDACTED]");
+        }
+        return msg;
+    }
+
+    private static String truncate(String s, int max) {
+        if (s == null) return "";
+        return s.length() <= max ? s : s.substring(0, max) + "…";
     }
 
     private static String readStream(InputStream in) throws Exception {

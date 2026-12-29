@@ -1,14 +1,18 @@
 package com.personalcloud.fileserver;
 
 import android.content.Context;
+import android.os.Build;
 
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.Arrays;
+import java.util.Deque;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
@@ -19,15 +23,18 @@ public class TunnelManager {
     public interface TunnelListener {
         void onTunnelUrlReady(String url);
         void onTunnelError(String error);
-        void onTunnelStopped();
+        void onTunnelLog(String logLine);
+        void onTunnelStopped(int exitCode, String lastLine);
     }
 
     private static final Pattern TRY_CLOUDFLARE_URL =
             Pattern.compile("https://(?!api\\.)[a-zA-Z0-9-]+\\.trycloudflare\\.com");
+    private static final int MAX_LOG_LINES = 25;
 
     private final Context context;
     private final TunnelListener listener;
     private final AtomicBoolean stopping = new AtomicBoolean(false);
+    private final Deque<String> recentLines = new ArrayDeque<>();
 
     private volatile Process process;
     private volatile Thread readerThread;
@@ -42,11 +49,18 @@ public class TunnelManager {
         stop();
         stopping.set(false);
         currentUrl = null;
+        synchronized (recentLines) {
+            recentLines.clear();
+        }
 
         File binary = new File(context.getApplicationInfo().nativeLibraryDir,
                 AppConfig.CLOUDFLARED_LIB_NAME);
         if (!binary.exists()) {
-            listener.onTunnelError("cloudflared binary missing in nativeLibraryDir");
+            String msg = "libcloudflared.so missing in "
+                    + context.getApplicationInfo().nativeLibraryDir
+                    + " (ABI: " + Arrays.toString(Build.SUPPORTED_ABIS) + ")";
+            recordLine(msg);
+            listener.onTunnelError(msg);
             return;
         }
         if (!binary.canExecute()) {
@@ -54,20 +68,45 @@ public class TunnelManager {
             binary.setExecutable(true, true);
         }
 
+        recordLine("Binary OK (" + (binary.length() / 1024 / 1024) + " MB, exec=" + binary.canExecute() + ")");
+
+        // Force HTTP/2 TCP transport + IPv4 edge for reliability on Android mobile networks
+        // where UDP/7844 (QUIC) is commonly blocked by carriers and routers.
         List<String> command = Arrays.asList(
                 binary.getAbsolutePath(),
                 "tunnel",
                 "--url",
                 "http://" + AppConfig.BIND_HOST + ":" + localPort,
-                "--no-autoupdate"
+                "--no-autoupdate",
+                "--protocol",
+                "http2",
+                "--edge-ip-version",
+                "4"
         );
 
         try {
             ProcessBuilder pb = new ProcessBuilder(command);
             pb.redirectErrorStream(true);
             pb.directory(context.getFilesDir());
-            pb.environment().put("HOME", context.getFilesDir().getAbsolutePath());
 
+            Map<String, String> env = pb.environment();
+            env.put("HOME", context.getFilesDir().getAbsolutePath());
+            env.put("TMPDIR", context.getCacheDir().getAbsolutePath());
+            env.put("XDG_CONFIG_HOME", context.getFilesDir().getAbsolutePath());
+            env.put("GODEBUG", "netdns=go");
+
+            // Point Go TLS verification to Android's system CA certificate store
+            File apexCerts = new File("/apex/com.android.conscrypt/cacerts");
+            File sysCerts = new File("/system/etc/security/cacerts");
+            if (apexCerts.isDirectory()) {
+                env.put("SSL_CERT_DIR", apexCerts.getAbsolutePath());
+                recordLine("TLS certs: " + apexCerts.getAbsolutePath());
+            } else if (sysCerts.isDirectory()) {
+                env.put("SSL_CERT_DIR", sysCerts.getAbsolutePath());
+                recordLine("TLS certs: " + sysCerts.getAbsolutePath());
+            }
+
+            recordLine("Launching cloudflared (http2/ipv4)...");
             Process started = pb.start();
             this.process = started;
 
@@ -75,17 +114,28 @@ public class TunnelManager {
             readerThread.setDaemon(true);
             readerThread.start();
         } catch (IOException e) {
-            listener.onTunnelError("Failed to start cloudflared: " + e.getMessage());
+            String msg = "Failed to execute cloudflared: " + e.getMessage();
+            recordLine(msg);
+            listener.onTunnelError(msg);
         }
     }
 
     private void readOutputLoop(Process proc) {
         boolean urlReported = false;
+        String lastMeaningfulLine = "";
+        int exitCode = -1;
+
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
             String line;
             while (!stopping.get() && (line = reader.readLine()) != null) {
-                Matcher matcher = TRY_CLOUDFLARE_URL.matcher(line);
+                String clean = line.replaceAll("\u001B\\[[;\\d]*m", "").trim();
+                if (!clean.isEmpty()) {
+                    lastMeaningfulLine = clean;
+                    recordLine(clean);
+                    listener.onTunnelLog(clean);
+                }
+                Matcher matcher = TRY_CLOUDFLARE_URL.matcher(clean);
                 if (!urlReported && matcher.find()) {
                     String foundUrl = matcher.group(0);
                     currentUrl = foundUrl;
@@ -93,16 +143,49 @@ public class TunnelManager {
                     listener.onTunnelUrlReady(foundUrl);
                 }
             }
+            if (!stopping.get()) {
+                try {
+                    exitCode = proc.waitFor();
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                }
+            }
         } catch (IOException e) {
             if (!stopping.get()) {
-                listener.onTunnelError("Tunnel stream closed: " + e.getMessage());
+                String msg = "Tunnel stream closed: " + e.getMessage();
+                recordLine(msg);
+                listener.onTunnelError(msg);
             }
         } finally {
             currentUrl = null;
             if (!stopping.get()) {
-                listener.onTunnelStopped();
+                if (lastMeaningfulLine.isEmpty()) {
+                    lastMeaningfulLine = "Process exited with code " + exitCode;
+                }
+                recordLine("cloudflared exited (code=" + exitCode + ")");
+                listener.onTunnelStopped(exitCode, lastMeaningfulLine);
             }
         }
+    }
+
+    private void recordLine(String line) {
+        synchronized (recentLines) {
+            if (recentLines.size() >= MAX_LOG_LINES) {
+                recentLines.pollFirst();
+            }
+            recentLines.addLast(line);
+        }
+    }
+
+    public String getRecentLogs() {
+        StringBuilder sb = new StringBuilder();
+        synchronized (recentLines) {
+            for (String s : recentLines) {
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(s);
+            }
+        }
+        return sb.toString();
     }
 
     public synchronized void stop() {

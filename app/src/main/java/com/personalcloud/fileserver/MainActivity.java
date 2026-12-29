@@ -52,6 +52,7 @@ public class MainActivity extends AppCompatActivity {
     private MaterialButton btnBatteryOpt;
     private TextView tvTelegramSummary;
     private TextView tvRepoSummary;
+    private TextView tvDiagnostics;
 
     private String displayedUrl = "";
     private boolean stateReceiverRegistered = false;
@@ -62,6 +63,7 @@ public class MainActivity extends AppCompatActivity {
             String stateName = intent.getStringExtra(AppConfig.EXTRA_STATE);
             String url = intent.getStringExtra(AppConfig.EXTRA_URL);
             String message = intent.getStringExtra(AppConfig.EXTRA_MESSAGE);
+            String diag = intent.getStringExtra(AppConfig.EXTRA_DIAGNOSTICS);
             CloudServerService.ServerState state = CloudServerService.ServerState.OFFLINE;
             if (stateName != null) {
                 try {
@@ -69,6 +71,9 @@ public class MainActivity extends AppCompatActivity {
                 } catch (IllegalArgumentException ignored) {}
             }
             renderServerState(state, url, message);
+            if (diag != null && tvDiagnostics != null) {
+                tvDiagnostics.setText(diag);
+            }
         }
     };
 
@@ -117,8 +122,10 @@ public class MainActivity extends AppCompatActivity {
         btnBatteryOpt = findViewById(R.id.btnBatteryOpt);
         tvTelegramSummary = findViewById(R.id.tvTelegramSummary);
         tvRepoSummary = findViewById(R.id.tvRepoSummary);
+        tvDiagnostics = findViewById(R.id.tvDiagnostics);
 
         tvVersion.setText("Personal Cloud File Server · v" + BuildConfig.VERSION_NAME);
+        tvDiagnostics.setText(CloudServerService.getDiagnosticsText());
     }
 
     private void wireActions() {
@@ -126,6 +133,9 @@ public class MainActivity extends AppCompatActivity {
         findViewById(R.id.btnSettings).setOnClickListener(openSettings);
         findViewById(R.id.btnOpenSettings).setOnClickListener(openSettings);
         cardPasswordWarning.setOnClickListener(openSettings);
+
+        findViewById(R.id.btnTestTelegram).setOnClickListener(v -> runTelegramTest());
+        findViewById(R.id.btnCopyLog).setOnClickListener(v -> copyDiagnosticsLog());
 
         findViewById(R.id.btnCheckUpdates).setOnClickListener(v -> {
             Toast.makeText(this, "Checking GitHub Releases…", Toast.LENGTH_SHORT).show();
@@ -158,6 +168,9 @@ public class MainActivity extends AppCompatActivity {
                 CloudServerService.getCurrentState(),
                 CloudServerService.getCurrentTunnelUrl(),
                 CloudServerService.getLastStatusMessage());
+        if (tvDiagnostics != null) {
+            tvDiagnostics.setText(CloudServerService.getDiagnosticsText());
+        }
     }
 
     @Override
@@ -264,6 +277,30 @@ public class MainActivity extends AppCompatActivity {
             cb.setPrimaryClip(ClipData.newPlainText("PocketCloud URL", displayedUrl));
             Toast.makeText(this, "Public link copied", Toast.LENGTH_SHORT).show();
         }
+    }
+
+    private void copyDiagnosticsLog() {
+        String text = tvDiagnostics == null ? "" : tvDiagnostics.getText().toString();
+        if (text.isEmpty()) return;
+        ClipboardManager cb = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cb != null) {
+            cb.setPrimaryClip(ClipData.newPlainText("PocketCloud Log", text));
+            Toast.makeText(this, "Connection log copied", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void runTelegramTest() {
+        String token = prefs.getTelegramBotToken();
+        String chatId = prefs.getTelegramChatId();
+        Toast.makeText(this, "Sending test message to Telegram…", Toast.LENGTH_SHORT).show();
+        TelegramBotService.sendTestMessage(token, chatId, (ok, detail) -> runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            new MaterialAlertDialogBuilder(this)
+                    .setTitle(ok ? "Telegram Working" : "Telegram Test Failed")
+                    .setMessage(detail + (ok ? "" : "\n\nTip: Open your bot in Telegram, tap START, and verify numeric Chat ID (not @username)."))
+                    .setPositiveButton("OK", null)
+                    .show();
+        }));
     }
 
     private void showSettingsDialog() {

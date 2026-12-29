@@ -17,6 +17,8 @@ import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
 
 import java.io.IOException;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -29,10 +31,12 @@ public class CloudServerService extends Service
         ONLINE
     }
 
+    private static final int MAX_DIAG_LINES = 18;
     private static volatile ServerState currentState = ServerState.OFFLINE;
     private static volatile String currentTunnelUrl = null;
     private static volatile String lastStatusMessage = "Ready to launch on localhost:" + AppConfig.SERVER_PORT;
     private static volatile long startTimeMs = 0L;
+    private static final Deque<String> diagnosticsLog = new ArrayDeque<>();
 
     private final ExecutorService controlExecutor = Executors.newSingleThreadExecutor();
 
@@ -52,6 +56,33 @@ public class CloudServerService extends Service
 
     public static String getLastStatusMessage() {
         return lastStatusMessage;
+    }
+
+    public static String getDiagnosticsText() {
+        StringBuilder sb = new StringBuilder();
+        synchronized (diagnosticsLog) {
+            for (String line : diagnosticsLog) {
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(line);
+            }
+        }
+        return sb.length() == 0 ? "No logs yet. Tap Start Server to view tunnel & Telegram output." : sb.toString();
+    }
+
+    private static void appendDiag(String line) {
+        if (line == null || line.trim().isEmpty()) return;
+        synchronized (diagnosticsLog) {
+            if (diagnosticsLog.size() >= MAX_DIAG_LINES) {
+                diagnosticsLog.pollFirst();
+            }
+            diagnosticsLog.addLast(line.trim());
+        }
+    }
+
+    private static void clearDiag() {
+        synchronized (diagnosticsLog) {
+            diagnosticsLog.clear();
+        }
     }
 
     @Override
@@ -97,6 +128,8 @@ public class CloudServerService extends Service
             return;
         }
 
+        clearDiag();
+        appendDiag("Starting local HTTP server on " + AppConfig.BIND_HOST + ":" + AppConfig.SERVER_PORT);
         updateState(ServerState.STARTING, null, "Starting HTTP server & Cloudflare tunnel…");
         stopComponentsQuietly();
 
@@ -104,7 +137,9 @@ public class CloudServerService extends Service
             fileServer = new FileServer(this, AppConfig.BIND_HOST, AppConfig.SERVER_PORT);
             fileServer.start(30_000, false);
             startTimeMs = System.currentTimeMillis();
+            appendDiag("Local HTTP server running.");
         } catch (IOException e) {
+            appendDiag("HTTP bind failed: " + e.getMessage());
             updateState(ServerState.OFFLINE, null,
                     "Failed to bind port " + AppConfig.SERVER_PORT + ": " + e.getMessage());
             stopForeground(STOP_FOREGROUND_REMOVE);
@@ -113,12 +148,16 @@ public class CloudServerService extends Service
         }
 
         telegramBot.startPolling();
+        telegramBot.sendServerStartedAlert();
         tunnelManager.start(AppConfig.SERVER_PORT);
     }
 
     private void restartServerAndTunnel() {
         updateState(ServerState.STARTING, null, "Restarting server & generating new tunnel URL…");
         stopComponentsQuietly();
+        if (telegramBot != null) {
+            telegramBot.stopPolling();
+        }
         startServerAndTunnel();
     }
 
@@ -138,31 +177,42 @@ public class CloudServerService extends Service
         }
         stopComponentsQuietly();
         startTimeMs = 0L;
+        appendDiag("Server stopped.");
         updateState(ServerState.OFFLINE, null, "Server stopped");
     }
 
     @Override
     public void onTunnelUrlReady(String url) {
+        appendDiag("Tunnel ready: " + url);
         updateState(ServerState.ONLINE, url, "Serving /storage/emulated/0 securely");
         telegramBot.sendTunnelAlert(url);
     }
 
     @Override
     public void onTunnelError(String error) {
+        appendDiag("Tunnel error: " + error);
         if (fileServer != null && fileServer.isAlive()) {
-            updateState(ServerState.STARTING, null,
-                    "Local server running · Tunnel error: " + error);
+            updateState(ServerState.STARTING, null, "Tunnel error: " + error);
         } else {
             updateState(ServerState.OFFLINE, null, error);
         }
+        telegramBot.sendTunnelErrorAlert(error);
     }
 
     @Override
-    public void onTunnelStopped() {
+    public void onTunnelLog(String logLine) {
+        appendDiag(logLine);
+        broadcastState(currentState, currentTunnelUrl, lastStatusMessage);
+    }
+
+    @Override
+    public void onTunnelStopped(int exitCode, String lastLine) {
+        String detail = "Tunnel stopped (code " + exitCode + "): " + lastLine;
+        appendDiag(detail);
         if (fileServer != null && fileServer.isAlive()) {
-            updateState(ServerState.STARTING, null,
-                    "Tunnel disconnected. Send /link in Telegram or restart.");
+            updateState(ServerState.STARTING, null, detail);
         }
+        telegramBot.sendTunnelErrorAlert(detail);
     }
 
     @Override
@@ -186,6 +236,7 @@ public class CloudServerService extends Service
             if (fileServer == null || !fileServer.isAlive()) {
                 restartServerAndTunnel();
             } else {
+                appendDiag("Restarting Cloudflare tunnel...");
                 updateState(ServerState.STARTING, null, "Generating fresh tunnel link…");
                 tunnelManager.start(AppConfig.SERVER_PORT);
             }
@@ -195,6 +246,12 @@ public class CloudServerService extends Service
     @Override
     public void onRequestFullRestart() {
         controlExecutor.execute(this::restartServerAndTunnel);
+    }
+
+    @Override
+    public void onTelegramStatus(String statusMessage) {
+        appendDiag(statusMessage);
+        broadcastState(currentState, currentTunnelUrl, lastStatusMessage);
     }
 
     private void updateState(ServerState state, String url, String message) {
@@ -211,6 +268,7 @@ public class CloudServerService extends Service
         intent.putExtra(AppConfig.EXTRA_STATE, state.name());
         intent.putExtra(AppConfig.EXTRA_URL, url == null ? "" : url);
         intent.putExtra(AppConfig.EXTRA_MESSAGE, message == null ? "" : message);
+        intent.putExtra(AppConfig.EXTRA_DIAGNOSTICS, getDiagnosticsText());
         sendBroadcast(intent);
     }
 
