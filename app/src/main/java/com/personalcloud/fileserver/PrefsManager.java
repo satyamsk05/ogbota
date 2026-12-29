@@ -40,20 +40,30 @@ public class PrefsManager {
         }
         SharedPreferences.Editor editor = prefs.edit();
         boolean changed = false;
-        if (!prefs.contains(KEY_BOT_TOKEN) && !BuildConfig.DEFAULT_TELEGRAM_BOT_TOKEN.isEmpty()) {
+
+        String existingToken = prefs.getString(KEY_BOT_TOKEN, "").trim();
+        if ((existingToken.isEmpty() || existingToken.equals(AppConfig.PLACEHOLDER_TELEGRAM_BOT_TOKEN))
+                && !BuildConfig.DEFAULT_TELEGRAM_BOT_TOKEN.isEmpty()) {
             editor.putString(KEY_BOT_TOKEN, BuildConfig.DEFAULT_TELEGRAM_BOT_TOKEN.trim());
             changed = true;
         }
-        if (!prefs.contains(KEY_CHAT_ID) && !BuildConfig.DEFAULT_TELEGRAM_CHAT_ID.isEmpty()) {
+
+        String existingChatId = prefs.getString(KEY_CHAT_ID, "").trim();
+        if ((existingChatId.isEmpty() || existingChatId.equals(AppConfig.PLACEHOLDER_TELEGRAM_CHAT_ID))
+                && !BuildConfig.DEFAULT_TELEGRAM_CHAT_ID.isEmpty()) {
             editor.putString(KEY_CHAT_ID, BuildConfig.DEFAULT_TELEGRAM_CHAT_ID.trim());
             changed = true;
         }
-        if (!prefs.contains(KEY_GITHUB_REPO) && !BuildConfig.DEFAULT_GITHUB_REPO.isEmpty()) {
+
+        String existingRepo = prefs.getString(KEY_GITHUB_REPO, "").trim();
+        if ((existingRepo.isEmpty() || existingRepo.equals(AppConfig.PLACEHOLDER_GITHUB_REPO))
+                && !BuildConfig.DEFAULT_GITHUB_REPO.isEmpty()) {
             editor.putString(KEY_GITHUB_REPO, BuildConfig.DEFAULT_GITHUB_REPO.trim());
             changed = true;
         }
+
         if (changed) {
-            editor.apply();
+            editor.commit();
         }
     }
 
