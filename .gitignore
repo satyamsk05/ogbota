@@ -1,0 +1,12 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+.gradle/
+app/build/
+local.properties
+app/src/main/jniLibs/arm64-v8a/libcloudflared.so

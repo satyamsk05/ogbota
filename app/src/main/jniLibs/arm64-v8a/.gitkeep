@@ -1,0 +1,1 @@
+# GitHub Actions downloads cloudflared-linux-arm64 here as libcloudflared.so before building.

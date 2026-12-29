@@ -1,0 +1,88 @@
+plugins {
+    id 'com.android.application'
+}
+
+def resolvedVersionName = project.hasProperty('appVersionName')
+        ? project.property('appVersionName').toString()
+        : '1.0'
+
+def resolvedVersionCode = project.hasProperty('appVersionCode')
+        ? Integer.parseInt(project.property('appVersionCode').toString())
+        : 1
+
+def escapeBuildConfig = { String val ->
+    if (val == null) return ""
+    return val.replace("\\", "\\\\").replace("\"", "\\\"")
+}
+
+def ciTelegramBotToken = project.hasProperty('telegramBotToken')
+        ? project.property('telegramBotToken').toString()
+        : (System.getenv('TELEGRAM_BOT_TOKEN') ?: '')
+
+def ciTelegramChatId = project.hasProperty('telegramChatId')
+        ? project.property('telegramChatId').toString()
+        : (System.getenv('TELEGRAM_CHAT_ID') ?: '')
+
+def ciGithubRepo = project.hasProperty('githubRepo')
+        ? project.property('githubRepo').toString()
+        : (System.getenv('GITHUB_REPOSITORY') ?: '')
+
+android {
+    namespace 'com.personalcloud.fileserver'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.personalcloud.fileserver"
+        minSdk 26
+        targetSdk 34
+        versionCode resolvedVersionCode
+        versionName resolvedVersionName
+
+        buildConfigField "String", "DEFAULT_TELEGRAM_BOT_TOKEN", "\"${escapeBuildConfig(ciTelegramBotToken)}\""
+        buildConfigField "String", "DEFAULT_TELEGRAM_CHAT_ID", "\"${escapeBuildConfig(ciTelegramChatId)}\""
+        buildConfigField "String", "DEFAULT_GITHUB_REPO", "\"${escapeBuildConfig(ciGithubRepo)}\""
+
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+            debuggable true
+        }
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    packaging {
+        jniLibs {
+            // Required so Android extracts libcloudflared.so with execute (+x) permissions
+            // into nativeLibraryDir, allowing ProcessBuilder execution under W^X rules.
+            useLegacyPackaging = true
+        }
+        resources {
+            excludes += '/META-INF/{AL2.0,LGPL2.1}'
+        }
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.6.1'
+    implementation 'com.google.android.material:material:1.11.0'
+    implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
+    implementation 'androidx.core:core:1.13.1'
+    implementation 'org.nanohttpd:nanohttpd:2.3.1'
+}
