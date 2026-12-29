@@ -124,7 +124,8 @@ public class MainActivity extends AppCompatActivity {
         tvRepoSummary = findViewById(R.id.tvRepoSummary);
         tvDiagnostics = findViewById(R.id.tvDiagnostics);
 
-        tvVersion.setText("Personal Cloud File Server · v" + BuildConfig.VERSION_NAME);
+        tvVersion.setText("Personal Cloud File Server · v" + BuildConfig.VERSION_NAME
+                + " (#" + BuildConfig.VERSION_CODE + ")");
         tvDiagnostics.setText(CloudServerService.getDiagnosticsText());
     }
 
@@ -170,6 +171,9 @@ public class MainActivity extends AppCompatActivity {
                 CloudServerService.getLastStatusMessage());
         if (tvDiagnostics != null) {
             tvDiagnostics.setText(CloudServerService.getDiagnosticsText());
+        }
+        if (updateManager != null) {
+            updateManager.resumePendingUpdateIfAllowed();
         }
     }
 
@@ -311,12 +315,14 @@ public class MainActivity extends AppCompatActivity {
         TextInputEditText etNgrokToken = view.findViewById(R.id.etNgrokToken);
         TextInputEditText etNgrokDomain = view.findViewById(R.id.etNgrokDomain);
         TextInputEditText etRepo = view.findViewById(R.id.etGithubRepo);
+        TextInputEditText etGithubToken = view.findViewById(R.id.etGithubToken);
 
         etBotToken.setText(prefs.getTelegramBotToken());
         etChatId.setText(prefs.getTelegramChatId());
         etNgrokToken.setText(prefs.getNgrokAuthtoken());
         etNgrokDomain.setText(prefs.getNgrokDomain());
         etRepo.setText(prefs.getGithubRepo());
+        etGithubToken.setText(prefs.getGithubToken());
 
         new MaterialAlertDialogBuilder(this)
                 .setTitle("Server Settings")
@@ -329,12 +335,14 @@ public class MainActivity extends AppCompatActivity {
                     String ngrokToken = textOf(etNgrokToken);
                     String ngrokDomain = textOf(etNgrokDomain);
                     String repo = textOf(etRepo);
+                    String githubToken = textOf(etGithubToken);
 
                     prefs.setTelegramBotToken(token);
                     prefs.setTelegramChatId(chatId);
                     prefs.setNgrokAuthtoken(ngrokToken);
                     prefs.setNgrokDomain(ngrokDomain);
                     prefs.setGithubRepo(repo);
+                    prefs.setGithubToken(githubToken);
 
                     if (!newPassword.isEmpty()) {
                         if (newPassword.length() < 6) {

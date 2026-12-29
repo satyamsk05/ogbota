@@ -18,6 +18,7 @@ public class PrefsManager {
     private static final String KEY_BOT_TOKEN = "telegram_bot_token";
     private static final String KEY_CHAT_ID = "telegram_chat_id";
     private static final String KEY_GITHUB_REPO = "github_repo";
+    private static final String KEY_GITHUB_TOKEN = "github_token";
     private static final String KEY_NGROK_AUTHTOKEN = "ngrok_authtoken";
     private static final String KEY_NGROK_DOMAIN = "ngrok_domain";
     private static final String KEY_PASSWORD_HASH = "server_password_hash";
@@ -116,6 +117,15 @@ public class PrefsManager {
     public void setGithubRepo(String repo) {
         prefs.edit().putString(KEY_GITHUB_REPO,
                 repo == null ? "" : repo.trim()).commit();
+    }
+
+    public String getGithubToken() {
+        return prefs.getString(KEY_GITHUB_TOKEN, "");
+    }
+
+    public void setGithubToken(String token) {
+        prefs.edit().putString(KEY_GITHUB_TOKEN,
+                token == null ? "" : token.trim()).commit();
     }
 
     public String getNgrokAuthtoken() {

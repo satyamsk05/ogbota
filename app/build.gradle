@@ -39,6 +39,11 @@ def ciNgrokDomain = project.hasProperty('ngrokDomain')
         ? project.property('ngrokDomain').toString()
         : (System.getenv('NGROK_DOMAIN') ?: '')
 
+def ciKeystorePath = System.getenv('KEYSTORE_PATH') ?: ''
+def ciKeystorePassword = System.getenv('KEYSTORE_PASSWORD') ?: ''
+def ciKeyAlias = System.getenv('KEY_ALIAS') ?: ''
+def ciKeyPassword = System.getenv('KEY_PASSWORD') ?: ''
+
 android {
     namespace 'com.personalcloud.fileserver'
     compileSdk 34
@@ -65,8 +70,20 @@ android {
         buildConfig true
     }
 
+    signingConfigs {
+        debug {
+            if (ciKeystorePath && file(ciKeystorePath).exists() && ciKeystorePassword && ciKeyAlias) {
+                storeFile file(ciKeystorePath)
+                storePassword ciKeystorePassword
+                keyAlias ciKeyAlias
+                keyPassword ciKeyPassword ?: ciKeystorePassword
+            }
+        }
+    }
+
     buildTypes {
         debug {
+            signingConfig signingConfigs.debug
             minifyEnabled false
             debuggable true
         }

@@ -3,4 +3,7 @@
     <external-files-path
         name="apk_updates"
         path="Download/" />
+    <cache-path
+        name="apk_cache"
+        path="apk_updates/" />
 </paths>

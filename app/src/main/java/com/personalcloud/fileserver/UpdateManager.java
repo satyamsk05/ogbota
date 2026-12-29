@@ -1,56 +1,77 @@
 package com.personalcloud.fileserver;
 
 import android.app.Activity;
-import android.app.DownloadManager;
-import android.content.BroadcastReceiver;
-import android.content.Context;
 import android.content.Intent;
-import android.content.IntentFilter;
-import android.database.Cursor;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.content.pm.SigningInfo;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 
-import androidx.core.content.ContextCompat;
+import androidx.appcompat.app.AlertDialog;
 import androidx.core.content.FileProvider;
 
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.google.android.material.progressindicator.LinearProgressIndicator;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedInputStream;
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Arrays;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class UpdateManager {
+
+    private static final int MAX_REDIRECTS = 5;
+    private static final long MIN_VALID_APK_BYTES = 100_000L;
 
     private final Activity activity;
     private final PrefsManager prefs;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
-    private long activeDownloadId = -1L;
-    private File pendingApkFile;
-    private boolean receiverRegistered = false;
+    private final AtomicBoolean isDownloading = new AtomicBoolean(false);
+    private final AtomicBoolean downloadCancelled = new AtomicBoolean(false);
 
-    private final BroadcastReceiver downloadReceiver = new BroadcastReceiver() {
-        @Override
-        public void onReceive(Context context, Intent intent) {
-            long id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L);
-            if (id == activeDownloadId && id != -1L) {
-                verifyAndInstallDownload(id);
-            }
+    private AlertDialog progressDialog;
+    private LinearProgressIndicator progressBar;
+    private TextView tvProgressDetail;
+
+    private boolean awaitingInstallPermission = false;
+    private String pendingTag;
+    private String pendingDownloadUrl;
+    private boolean pendingUseApiAsset = false;
+
+    private static class ApkAsset {
+        final String browserDownloadUrl;
+        final String apiUrl;
+
+        ApkAsset(String browserDownloadUrl, String apiUrl) {
+            this.browserDownloadUrl = browserDownloadUrl;
+            this.apiUrl = apiUrl;
         }
-    };
+    }
 
     public UpdateManager(Activity activity) {
         this.activity = activity;
@@ -61,10 +82,13 @@ public class UpdateManager {
         String repo = prefs.getGithubRepo();
         if (!AppConfig.isValidGithubRepo(repo)) {
             if (notifyIfUpToDate) {
-                toast("Set a valid GitHub repo (owner/repo) in Settings first.");
+                showInfoDialog("Update Check",
+                        "Set a valid GitHub repo (owner/repo) in Settings first.");
             }
             return;
         }
+
+        String githubToken = prefs.getGithubToken().trim();
 
         executor.execute(() -> {
             HttpURLConnection conn = null;
@@ -74,13 +98,32 @@ public class UpdateManager {
                 conn.setRequestMethod("GET");
                 conn.setRequestProperty("Accept", "application/vnd.github+json");
                 conn.setRequestProperty("User-Agent", "PocketCloud-Android/" + BuildConfig.VERSION_NAME);
+                if (!githubToken.isEmpty()) {
+                    conn.setRequestProperty("Authorization", "Bearer " + githubToken);
+                }
                 conn.setConnectTimeout(15_000);
-                conn.setReadTimeout(15_000);
+                conn.setReadTimeout(20_000);
 
                 int code = conn.getResponseCode();
+                if (code == HttpURLConnection.HTTP_NOT_FOUND) {
+                    if (notifyIfUpToDate) {
+                        showInfoDialog("No Release Found (HTTP 404)",
+                                "Could not read releases from \"" + repo + "\".\n\n"
+                                        + "• If this repo is PRIVATE, add a read-only GitHub token in Settings.\n"
+                                        + "• Otherwise, push the latest code so GitHub Actions publishes a release.");
+                    }
+                    return;
+                }
+                if (code == HttpURLConnection.HTTP_UNAUTHORIZED || code == HttpURLConnection.HTTP_FORBIDDEN) {
+                    if (notifyIfUpToDate) {
+                        showInfoDialog("Access Denied (HTTP " + code + ")",
+                                "GitHub rejected the request. Check your GitHub Token (Contents: Read-only) in Settings or retry later.");
+                    }
+                    return;
+                }
                 if (code != HttpURLConnection.HTTP_OK) {
                     if (notifyIfUpToDate) {
-                        toast("No release found (HTTP " + code + ").");
+                        showInfoDialog("Update Check Failed", "GitHub returned HTTP " + code + ".");
                     }
                     return;
                 }
@@ -97,23 +140,30 @@ public class UpdateManager {
                 JSONObject release = new JSONObject(sb.toString());
                 String tagName = release.optString("tag_name", "").trim();
                 String notes = release.optString("body", "Bug fixes and improvements.").trim();
-                String apkUrl = findApkAssetUrl(release.optJSONArray("assets"));
+                ApkAsset asset = findApkAsset(release.optJSONArray("assets"));
 
-                if (tagName.isEmpty() || apkUrl == null) {
+                if (tagName.isEmpty() || asset == null) {
                     if (notifyIfUpToDate) {
-                        toast("Latest release has no downloadable APK asset.");
+                        showInfoDialog("No APK Attached",
+                                "Release " + (tagName.isEmpty() ? "(latest)" : tagName)
+                                        + " has no downloadable .apk file.");
                     }
                     return;
                 }
 
+                boolean useApiAsset = !githubToken.isEmpty() && !asset.apiUrl.isEmpty();
+                String dlUrl = useApiAsset ? asset.apiUrl : asset.browserDownloadUrl;
+
                 if (isNewerVersion(tagName, BuildConfig.VERSION_NAME)) {
-                    mainHandler.post(() -> showUpdateDialog(tagName, notes, apkUrl));
+                    mainHandler.post(() -> showUpdateDialog(tagName, notes, dlUrl, useApiAsset));
                 } else if (notifyIfUpToDate) {
-                    toast("You are on the latest version (v" + BuildConfig.VERSION_NAME + ").");
+                    toast("Latest version already installed (v" + BuildConfig.VERSION_NAME
+                            + " · #" + BuildConfig.VERSION_CODE + ").");
                 }
             } catch (Exception e) {
                 if (notifyIfUpToDate) {
-                    toast("Update check failed: " + e.getMessage());
+                    showInfoDialog("Update Check Failed",
+                            e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
                 }
             } finally {
                 if (conn != null) {
@@ -123,120 +173,403 @@ public class UpdateManager {
         });
     }
 
-    private String findApkAssetUrl(JSONArray assets) {
+    public void resumePendingUpdateIfAllowed() {
+        if (!awaitingInstallPermission) {
+            return;
+        }
+        awaitingInstallPermission = false;
+        if (pendingTag != null && pendingDownloadUrl != null
+                && activity.getPackageManager().canRequestPackageInstalls()) {
+            startApkDownload(pendingTag, pendingDownloadUrl, pendingUseApiAsset);
+        }
+    }
+
+    private ApkAsset findApkAsset(JSONArray assets) {
         if (assets == null) return null;
         for (int i = 0; i < assets.length(); i++) {
             JSONObject asset = assets.optJSONObject(i);
             if (asset == null) continue;
             String name = asset.optString("name", "");
-            String dlUrl = asset.optString("browser_download_url", "");
-            if (name.toLowerCase().endsWith(".apk") && dlUrl.startsWith("https://")) {
-                return dlUrl;
+            String browserUrl = asset.optString("browser_download_url", "").trim();
+            String apiUrl = asset.optString("url", "").trim();
+            if (name.toLowerCase(Locale.ROOT).endsWith(".apk")
+                    && (browserUrl.startsWith("https://") || apiUrl.startsWith("https://"))) {
+                return new ApkAsset(browserUrl, apiUrl);
             }
         }
         return null;
     }
 
-    private void showUpdateDialog(String remoteTag, String releaseNotes, String apkUrl) {
+    private void showUpdateDialog(String remoteTag, String releaseNotes, String dlUrl, boolean useApiAsset) {
         if (activity.isFinishing() || activity.isDestroyed()) return;
 
-        String body = "Version " + remoteTag + " is available (installed: v"
-                + BuildConfig.VERSION_NAME + ").\n\n" + releaseNotes;
+        String body = "Version " + remoteTag + " is available.\n"
+                + "Installed: v" + BuildConfig.VERSION_NAME + " (#" + BuildConfig.VERSION_CODE + ")\n\n"
+                + (releaseNotes.length() > 800 ? releaseNotes.substring(0, 800) + "…" : releaseNotes);
 
         new MaterialAlertDialogBuilder(activity)
                 .setTitle("Update Available")
                 .setMessage(body)
                 .setNegativeButton("Later", null)
-                .setPositiveButton("Update Now", (d, w) -> startApkDownload(remoteTag, apkUrl))
+                .setPositiveButton("Update Now", (d, w) -> startApkDownload(remoteTag, dlUrl, useApiAsset))
                 .show();
     }
 
-    private void startApkDownload(String remoteTag, String apkUrl) {
+    private void startApkDownload(String remoteTag, String dlUrl, boolean useApiAsset) {
         if (!activity.getPackageManager().canRequestPackageInstalls()) {
+            pendingTag = remoteTag;
+            pendingDownloadUrl = dlUrl;
+            pendingUseApiAsset = useApiAsset;
+            awaitingInstallPermission = true;
+
             new MaterialAlertDialogBuilder(activity)
                     .setTitle("Allow App Installs")
-                    .setMessage("Enable \"Install unknown apps\" for PocketCloud to install updates.")
-                    .setNegativeButton("Cancel", null)
+                    .setMessage("Enable \"Install unknown apps\" for PocketCloud so it can install updates.")
+                    .setNegativeButton("Cancel", (d, w) -> awaitingInstallPermission = false)
                     .setPositiveButton("Open Settings", (d, w) -> {
-                        Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                Uri.parse("package:" + activity.getPackageName()));
-                        activity.startActivity(intent);
+                        try {
+                            Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:" + activity.getPackageName()));
+                            activity.startActivity(intent);
+                        } catch (Exception e) {
+                            awaitingInstallPermission = false;
+                            toast("Could not open install permission settings.");
+                        }
                     })
                     .show();
             return;
         }
 
-        ensureReceiverRegistered();
+        if (!isDownloading.compareAndSet(false, true)) {
+            toast("Update download already in progress…");
+            return;
+        }
+
+        downloadCancelled.set(false);
+        pendingTag = remoteTag;
+        pendingDownloadUrl = dlUrl;
+        pendingUseApiAsset = useApiAsset;
+
+        File downloadDir = resolveDownloadDir();
+        if (downloadDir == null || (!downloadDir.exists() && !downloadDir.mkdirs())) {
+            isDownloading.set(false);
+            showInfoDialog("Download Failed", "Storage directory unavailable for update APK.");
+            return;
+        }
+
+        cleanupOldApks(downloadDir);
 
         String safeTag = remoteTag.replaceAll("[^A-Za-z0-9._-]", "_");
-        String fileName = "PocketCloud-" + safeTag + ".apk";
-        File dir = activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
-        if (dir == null) {
-            toast("Storage unavailable for update download.");
-            return;
-        }
-        pendingApkFile = new File(dir, fileName);
-        if (pendingApkFile.exists()) {
-            //noinspection ResultOfMethodCallIgnored
-            pendingApkFile.delete();
-        }
+        File targetApk = new File(downloadDir, "PocketCloud-" + safeTag + ".apk");
+        File partFile = new File(downloadDir, "PocketCloud-" + safeTag + ".apk.part");
 
-        DownloadManager dm = (DownloadManager) activity.getSystemService(Context.DOWNLOAD_SERVICE);
-        if (dm == null) {
-            toast("DownloadManager unavailable.");
-            return;
-        }
+        String githubToken = prefs.getGithubToken().trim();
+        showProgressDialog(remoteTag);
 
-        DownloadManager.Request req = new DownloadManager.Request(Uri.parse(apkUrl))
-                .setTitle("PocketCloud " + remoteTag)
-                .setDescription("Downloading update APK…")
-                .setMimeType("application/vnd.android.package-archive")
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalFilesDir(activity, Environment.DIRECTORY_DOWNLOADS, fileName);
+        executor.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                conn = openFollowingRedirects(dlUrl, useApiAsset, githubToken);
+                int code = conn.getResponseCode();
+                if (code != HttpURLConnection.HTTP_OK) {
+                    throw new IllegalStateException("Download failed with HTTP " + code);
+                }
 
-        activeDownloadId = dm.enqueue(req);
-        toast("Downloading PocketCloud " + remoteTag + "…");
+                long totalBytes = conn.getContentLengthLong();
+                long downloaded = 0L;
+
+                try (InputStream in = new BufferedInputStream(conn.getInputStream());
+                     FileOutputStream out = new FileOutputStream(partFile)) {
+                    byte[] buffer = new byte[16_384];
+                    int read;
+                    long lastUiUpdate = 0L;
+                    while ((read = in.read(buffer)) != -1) {
+                        if (downloadCancelled.get()) {
+                            throw new InterruptedException("Download cancelled");
+                        }
+                        out.write(buffer, 0, read);
+                        downloaded += read;
+
+                        long now = System.currentTimeMillis();
+                        if (now - lastUiUpdate >= 120L || (totalBytes > 0 && downloaded == totalBytes)) {
+                            lastUiUpdate = now;
+                            updateProgressUi(downloaded, totalBytes);
+                        }
+                    }
+                    out.flush();
+                }
+
+                if (downloaded < MIN_VALID_APK_BYTES) {
+                    throw new IllegalStateException("Downloaded file is too small (" + downloaded + " bytes).");
+                }
+
+                if (targetApk.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    targetApk.delete();
+                }
+                if (!partFile.renameTo(targetApk)) {
+                    throw new IllegalStateException("Could not finalize downloaded APK file.");
+                }
+
+                mainHandler.post(() -> {
+                    dismissProgressDialog();
+                    verifyAndLaunchInstaller(targetApk);
+                });
+            } catch (InterruptedException cancelled) {
+                safeDelete(partFile);
+                toast("Update download cancelled.");
+                mainHandler.post(this::dismissProgressDialog);
+            } catch (Exception e) {
+                safeDelete(partFile);
+                mainHandler.post(() -> {
+                    dismissProgressDialog();
+                    showInfoDialog("Update Download Failed",
+                            e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+                });
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+                isDownloading.set(false);
+            }
+        });
     }
 
-    private void verifyAndInstallDownload(long downloadId) {
-        DownloadManager dm = (DownloadManager) activity.getSystemService(Context.DOWNLOAD_SERVICE);
-        if (dm == null) return;
+    private HttpURLConnection openFollowingRedirects(String startUrl, boolean useApiAsset, String githubToken)
+            throws Exception {
+        String currentUrl = startUrl;
+        for (int i = 0; i <= MAX_REDIRECTS; i++) {
+            URL url = new URL(currentUrl);
+            if (!"https".equalsIgnoreCase(url.getProtocol())) {
+                throw new IllegalStateException("Blocked non-HTTPS download URL.");
+            }
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(20_000);
+            conn.setReadTimeout(30_000);
+            conn.setRequestProperty("User-Agent", "PocketCloud-Android/" + BuildConfig.VERSION_NAME);
 
-        DownloadManager.Query query = new DownloadManager.Query().setFilterById(downloadId);
-        try (Cursor cursor = dm.query(query)) {
-            if (cursor != null && cursor.moveToFirst()) {
-                int statusIdx = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS);
-                if (statusIdx >= 0 && cursor.getInt(statusIdx) == DownloadManager.STATUS_SUCCESSFUL) {
-                    launchInstaller();
-                } else {
-                    toast("Update download failed.");
+            String host = url.getHost().toLowerCase(Locale.ROOT);
+            boolean isGitHubHost = host.equals("api.github.com") || host.equals("github.com");
+            if (isGitHubHost && !githubToken.isEmpty()) {
+                conn.setRequestProperty("Authorization", "Bearer " + githubToken);
+            }
+            if (i == 0 && useApiAsset) {
+                conn.setRequestProperty("Accept", "application/octet-stream");
+            }
+
+            int code = conn.getResponseCode();
+            if (code == HttpURLConnection.HTTP_MOVED_PERM
+                    || code == HttpURLConnection.HTTP_MOVED_TEMP
+                    || code == HttpURLConnection.HTTP_SEE_OTHER
+                    || code == 307
+                    || code == 308) {
+                String location = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (location == null || location.trim().isEmpty()) {
+                    throw new IllegalStateException("Redirect missing Location header.");
                 }
+                currentUrl = new URL(url, location).toString();
+                continue;
+            }
+            return conn;
+        }
+        throw new IllegalStateException("Too many redirects while downloading APK.");
+    }
+
+    private void verifyAndLaunchInstaller(File apkFile) {
+        if (activity.isFinishing() || activity.isDestroyed()) return;
+        if (!apkFile.exists()) {
+            showInfoDialog("Install Failed", "Downloaded APK file was not found.");
+            return;
+        }
+
+        PackageManager pm = activity.getPackageManager();
+        PackageInfo archiveInfo = pm.getPackageArchiveInfo(apkFile.getAbsolutePath(), 0);
+        if (archiveInfo == null) {
+            safeDelete(apkFile);
+            showInfoDialog("Invalid APK",
+                    "The downloaded APK could not be read. Please retry or download it from GitHub Releases.");
+            return;
+        }
+        if (!activity.getPackageName().equals(archiveInfo.packageName)) {
+            safeDelete(apkFile);
+            showInfoDialog("Wrong Package",
+                    "Downloaded APK belongs to \"" + archiveInfo.packageName + "\" instead of PocketCloud.");
+            return;
+        }
+
+        if (!signaturesMatchInstalledApp(pm, apkFile)) {
+            showInfoDialog("Signature Mismatch",
+                    "The currently installed PocketCloud was built with a different signing key, so Android blocks updating over it.\n\n"
+                            + "Fix (one time only):\n"
+                            + "1. Download the new APK from GitHub Releases/Actions.\n"
+                            + "2. Uninstall the old PocketCloud app.\n"
+                            + "3. Install the new APK.\n\n"
+                            + "All future builds use the same signing key, so updates will install directly without uninstalling.");
+            return;
+        }
+
+        try {
+            Uri apkUri = FileProvider.getUriForFile(
+                    activity,
+                    activity.getPackageName() + ".fileprovider",
+                    apkFile);
+
+            Intent installIntent = new Intent(Intent.ACTION_VIEW);
+            installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+            installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            activity.startActivity(installIntent);
+        } catch (Exception e) {
+            showInfoDialog("Installer Launch Failed",
+                    e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private boolean signaturesMatchInstalledApp(PackageManager pm, File apkFile) {
+        try {
+            int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? PackageManager.GET_SIGNING_CERTIFICATES
+                    : PackageManager.GET_SIGNATURES;
+
+            PackageInfo installed = pm.getPackageInfo(activity.getPackageName(), flags);
+            PackageInfo archive = pm.getPackageArchiveInfo(apkFile.getAbsolutePath(), flags);
+            if (installed == null || archive == null) {
+                return true;
+            }
+
+            byte[] installedDigest = primarySignatureDigest(installed);
+            byte[] archiveDigest = primarySignatureDigest(archive);
+            if (installedDigest == null || archiveDigest == null) {
+                return true;
+            }
+            return Arrays.equals(installedDigest, archiveDigest);
+        } catch (Exception ignored) {
+            return true;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static byte[] primarySignatureDigest(PackageInfo info) throws Exception {
+        Signature[] sigs = null;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            SigningInfo signingInfo = info.signingInfo;
+            if (signingInfo != null) {
+                sigs = signingInfo.hasMultipleSigners()
+                        ? signingInfo.getApkContentsSigners()
+                        : signingInfo.getSigningCertificateHistory();
+            }
+        } else {
+            sigs = info.signatures;
+        }
+        if (sigs == null || sigs.length == 0) {
+            return null;
+        }
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        return md.digest(sigs[0].toByteArray());
+    }
+
+    private File resolveDownloadDir() {
+        File external = activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+        if (external != null) {
+            return external;
+        }
+        return new File(activity.getCacheDir(), "apk_updates");
+    }
+
+    private static void cleanupOldApks(File dir) {
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            String name = f.getName().toLowerCase(Locale.ROOT);
+            if (f.isFile() && (name.endsWith(".apk") || name.endsWith(".apk.part"))) {
+                safeDelete(f);
             }
         }
     }
 
-    private void launchInstaller() {
-        if (pendingApkFile == null || !pendingApkFile.exists()) {
-            toast("Downloaded APK not found.");
-            return;
+    private static void safeDelete(File file) {
+        if (file != null && file.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            file.delete();
         }
-        Uri apkUri = FileProvider.getUriForFile(
-                activity,
-                activity.getPackageName() + ".fileprovider",
-                pendingApkFile);
-
-        Intent installIntent = new Intent(Intent.ACTION_VIEW);
-        installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
-        installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-        activity.startActivity(installIntent);
     }
 
-    private void ensureReceiverRegistered() {
-        if (receiverRegistered) return;
-        IntentFilter filter = new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
-        ContextCompat.registerReceiver(activity, downloadReceiver, filter,
-                ContextCompat.RECEIVER_EXPORTED);
-        receiverRegistered = true;
+    private void showProgressDialog(String remoteTag) {
+        if (activity.isFinishing() || activity.isDestroyed()) return;
+        dismissProgressDialog();
+
+        int pad = Math.round(24 * activity.getResources().getDisplayMetrics().density);
+        LinearLayout container = new LinearLayout(activity);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(pad, pad / 2, pad, pad / 2);
+
+        progressBar = new LinearProgressIndicator(activity);
+        progressBar.setIndeterminate(true);
+        progressBar.setMax(100);
+        container.addView(progressBar);
+
+        tvProgressDetail = new TextView(activity);
+        tvProgressDetail.setText("Connecting to GitHub…");
+        tvProgressDetail.setPadding(0, pad / 2, 0, 0);
+        container.addView(tvProgressDetail);
+
+        progressDialog = new MaterialAlertDialogBuilder(activity)
+                .setTitle("Downloading " + remoteTag)
+                .setView(container)
+                .setCancelable(false)
+                .setNegativeButton("Cancel", (d, w) -> downloadCancelled.set(true))
+                .create();
+        progressDialog.show();
+    }
+
+    private void updateProgressUi(long downloadedBytes, long totalBytes) {
+        mainHandler.post(() -> {
+            if (progressDialog == null || !progressDialog.isShowing()
+                    || progressBar == null || tvProgressDetail == null) {
+                return;
+            }
+            double dlMb = downloadedBytes / (1024.0 * 1024.0);
+            if (totalBytes > 0) {
+                int pct = (int) Math.min(100L, (downloadedBytes * 100L) / totalBytes);
+                double totalMb = totalBytes / (1024.0 * 1024.0);
+                progressBar.setIndeterminate(false);
+                progressBar.setProgressCompat(pct, false);
+                tvProgressDetail.setText(String.format(Locale.US,
+                        "%.1f MB / %.1f MB (%d%%)", dlMb, totalMb, pct));
+            } else {
+                progressBar.setIndeterminate(true);
+                tvProgressDetail.setText(String.format(Locale.US, "Downloaded %.1f MB…", dlMb));
+            }
+        });
+    }
+
+    private void dismissProgressDialog() {
+        if (progressDialog != null) {
+            try {
+                if (progressDialog.isShowing()) {
+                    progressDialog.dismiss();
+                }
+            } catch (Exception ignored) {}
+            progressDialog = null;
+        }
+        progressBar = null;
+        tvProgressDetail = null;
+    }
+
+    private void showInfoDialog(String title, String message) {
+        mainHandler.post(() -> {
+            if (activity.isFinishing() || activity.isDestroyed()) return;
+            new MaterialAlertDialogBuilder(activity)
+                    .setTitle(title)
+                    .setMessage(message)
+                    .setPositiveButton("OK", null)
+                    .show();
+        });
     }
 
     public static boolean isNewerVersion(String remoteTag, String currentVersion) {
@@ -261,7 +594,16 @@ public class UpdateManager {
         int[] out = new int[raw.length];
         for (int i = 0; i < raw.length; i++) {
             String digits = raw[i].replaceAll("[^0-9]", "");
-            out[i] = digits.isEmpty() ? 0 : Integer.parseInt(digits);
+            if (digits.isEmpty()) {
+                out[i] = 0;
+            } else {
+                try {
+                    long parsed = Long.parseLong(digits);
+                    out[i] = (int) Math.min(Integer.MAX_VALUE, parsed);
+                } catch (NumberFormatException e) {
+                    out[i] = 0;
+                }
+            }
         }
         return out;
     }
@@ -275,12 +617,8 @@ public class UpdateManager {
     }
 
     public void destroy() {
-        if (receiverRegistered) {
-            try {
-                activity.unregisterReceiver(downloadReceiver);
-            } catch (IllegalArgumentException ignored) {}
-            receiverRegistered = false;
-        }
+        downloadCancelled.set(true);
+        dismissProgressDialog();
         executor.shutdownNow();
     }
 }
