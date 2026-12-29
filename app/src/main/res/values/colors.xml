@@ -1,32 +1,36 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="bg_canvas">#F4F5F7</color>
+    <!-- Pixel / Material You Tonal Palette -->
+    <color name="bg_canvas">#F0F4F9</color>
     <color name="surface_card">#FFFFFF</color>
-    <color name="surface_subtle">#F8F9FB</color>
-    <color name="border_subtle">#E5E7EB</color>
+    <color name="surface_subtle">#F0F4F9</color>
+    <color name="surface_elevated">#E8EDF4</color>
+    <color name="border_subtle">#DFE5EC</color>
 
-    <color name="text_primary">#111827</color>
-    <color name="text_secondary">#6B7280</color>
-    <color name="text_muted">#9CA3AF</color>
+    <color name="text_primary">#1B1F24</color>
+    <color name="text_secondary">#444B55</color>
+    <color name="text_muted">#707782</color>
 
-    <color name="brand_primary">#2563EB</color>
-    <color name="brand_primary_dark">#1D4ED8</color>
-    <color name="brand_soft">#EFF6FF</color>
+    <color name="brand_primary">#0B57D0</color>
+    <color name="brand_primary_dark">#0842A0</color>
+    <color name="brand_container">#D3E3FD</color>
+    <color name="brand_on_container">#041E49</color>
+    <color name="brand_soft">#E8F0FE</color>
 
-    <color name="status_online_bg">#ECFDF5</color>
-    <color name="status_online_text">#047857</color>
-    <color name="status_online_dot">#10B981</color>
+    <color name="status_online_bg">#D4EDDA</color>
+    <color name="status_online_text">#0F5132</color>
+    <color name="status_online_dot">#198754</color>
 
-    <color name="status_starting_bg">#FFFBEB</color>
-    <color name="status_starting_text">#B45309</color>
-    <color name="status_starting_dot">#F59E0B</color>
+    <color name="status_starting_bg">#FFF3CD</color>
+    <color name="status_starting_text">#664D03</color>
+    <color name="status_starting_dot">#D99B00</color>
 
-    <color name="status_offline_bg">#F3F4F6</color>
-    <color name="status_offline_text">#4B5563</color>
-    <color name="status_offline_dot">#9CA3AF</color>
+    <color name="status_offline_bg">#E6EAF0</color>
+    <color name="status_offline_text">#444B55</color>
+    <color name="status_offline_dot">#747C87</color>
 
-    <color name="danger_primary">#DC2626</color>
-    <color name="warning_bg">#FEF2F2</color>
-    <color name="warning_border">#FECACA</color>
-    <color name="warning_text">#991B1B</color>
+    <color name="danger_primary">#B3261E</color>
+    <color name="warning_bg">#F9DEDC</color>
+    <color name="warning_border">#F2B8B5</color>
+    <color name="warning_text">#410E0B</color>
 </resources>

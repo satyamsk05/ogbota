@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -25,6 +26,7 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
+import androidx.core.view.ViewCompat;
 
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
@@ -266,12 +268,14 @@ public class MainActivity extends AppCompatActivity {
     private void renderBotState(CloudServerService.BotState state, String message) {
         if (state == CloudServerService.BotState.ONLINE) {
             badgeStatus.setBackgroundResource(R.drawable.bg_status_online);
-            dotStatus.setBackgroundColor(ContextCompat.getColor(this, R.color.status_online_dot));
+            ViewCompat.setBackgroundTintList(dotStatus,
+                    ColorStateList.valueOf(ContextCompat.getColor(this, R.color.status_online_dot)));
             tvStatusBadge.setText(R.string.status_online);
             tvStatusBadge.setTextColor(ContextCompat.getColor(this, R.color.status_online_text));
         } else {
             badgeStatus.setBackgroundResource(R.drawable.bg_status_offline);
-            dotStatus.setBackgroundColor(ContextCompat.getColor(this, R.color.status_offline_dot));
+            ViewCompat.setBackgroundTintList(dotStatus,
+                    ColorStateList.valueOf(ContextCompat.getColor(this, R.color.status_offline_dot)));
             tvStatusBadge.setText(R.string.status_offline);
             tvStatusBadge.setTextColor(ContextCompat.getColor(this, R.color.status_offline_text));
         }
@@ -312,20 +316,27 @@ public class MainActivity extends AppCompatActivity {
         TextInputEditText etRepo = view.findViewById(R.id.etGithubRepo);
         TextInputEditText etGithubToken = view.findViewById(R.id.etGithubToken);
 
-        etBotToken.setText(prefs.getTelegramBotToken());
-        etChatId.setText(prefs.getTelegramChatId());
         etRepo.setText(prefs.getGithubRepo());
-        etGithubToken.setText(prefs.getGithubToken());
 
         new MaterialAlertDialogBuilder(this)
                 .setTitle("Bot Settings")
                 .setView(view)
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Save", (dialog, which) -> {
-                    prefs.setTelegramBotToken(textOf(etBotToken));
-                    prefs.setTelegramChatId(textOf(etChatId));
+                    String newToken = textOf(etBotToken);
+                    String newChatId = textOf(etChatId);
+                    String newGithubToken = textOf(etGithubToken);
+
+                    if (!newToken.isEmpty()) {
+                        prefs.setTelegramBotToken(newToken);
+                    }
+                    if (!newChatId.isEmpty()) {
+                        prefs.setTelegramChatId(newChatId);
+                    }
                     prefs.setGithubRepo(textOf(etRepo));
-                    prefs.setGithubToken(textOf(etGithubToken));
+                    if (!newGithubToken.isEmpty()) {
+                        prefs.setGithubToken(newGithubToken);
+                    }
 
                     refreshConfigSummary();
                     Toast.makeText(this, "Settings saved", Toast.LENGTH_SHORT).show();

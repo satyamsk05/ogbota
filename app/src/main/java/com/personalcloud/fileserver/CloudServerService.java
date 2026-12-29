@@ -135,7 +135,7 @@ public class CloudServerService extends Service implements TelegramBotService.Co
         startTimeMs = System.currentTimeMillis();
         telegramBot.startPolling();
         telegramBot.sendBotStartedAlert();
-        updateState(BotState.ONLINE, "Listening on Telegram (chat " + chatId + ")");
+        updateState(BotState.ONLINE, "Listening on Telegram");
     }
 
     private void restartBot() {

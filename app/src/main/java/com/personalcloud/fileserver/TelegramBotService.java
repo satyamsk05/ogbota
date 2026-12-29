@@ -137,7 +137,7 @@ public class TelegramBotService {
             return;
         }
 
-        reportStatus("Telegram polling started for chat " + chatId);
+        reportStatus("Telegram polling started.");
         pollThread = new Thread(this::pollLoop, "TelegramBotPolling");
         pollThread.setDaemon(true);
         pollThread.start();
@@ -271,7 +271,7 @@ public class TelegramBotService {
         // Authorization check: only accept commands from the configured owner Chat ID
         String incomingChatId = String.valueOf(chat.optLong("id", 0));
         if (!configuredChatId.equals(incomingChatId)) {
-            reportStatus("Ignored command from unauthorized chat " + incomingChatId);
+            reportStatus("Ignored unauthorized command.");
             return;
         }
 
