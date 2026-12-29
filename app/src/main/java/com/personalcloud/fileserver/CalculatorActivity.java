@@ -1,18 +1,30 @@
 package com.personalcloud.fileserver;
 
+import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.appcompat.app.AppCompatActivity;
 
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+
+import org.json.JSONArray;
+
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.ArrayList;
+import java.util.List;
 
 public class CalculatorActivity extends AppCompatActivity {
 
     private static final String STATE_EXPR = "calc_expr";
     private static final String STATE_JUST_EVAL = "calc_just_eval";
+    private static final String PREFS_HISTORY = "pocketcloud_calc_history";
+    private static final String KEY_HISTORY_JSON = "entries_json";
+    private static final int MAX_HISTORY_ITEMS = 30;
 
+    private SharedPreferences historyPrefs;
     private TextView tvExpression;
     private TextView tvResult;
 
@@ -24,6 +36,7 @@ public class CalculatorActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_calculator);
 
+        historyPrefs = getSharedPreferences(PREFS_HISTORY, MODE_PRIVATE);
         tvExpression = findViewById(R.id.tvCalcExpression);
         tvResult = findViewById(R.id.tvCalcResult);
 
@@ -33,6 +46,7 @@ public class CalculatorActivity extends AppCompatActivity {
         }
 
         findViewById(R.id.btnCalcBack).setOnClickListener(v -> finish());
+        findViewById(R.id.btnCalcHistory).setOnClickListener(v -> showHistoryDialog());
 
         int[] digitIds = {
                 R.id.btnCalc0, R.id.btnCalc1, R.id.btnCalc2, R.id.btnCalc3, R.id.btnCalc4,
@@ -175,9 +189,13 @@ public class CalculatorActivity extends AppCompatActivity {
         if (expression.isEmpty()) {
             return;
         }
+        String originalExpr = expression;
         try {
-            double val = evaluate(expression);
+            double val = evaluate(originalExpr);
             String formatted = formatNumber(val);
+            if (!formatted.equals(originalExpr)) {
+                saveHistoryEntry(originalExpr, formatted);
+            }
             expression = formatted;
             justEvaluated = true;
             tvResult.setText("");
@@ -188,6 +206,68 @@ public class CalculatorActivity extends AppCompatActivity {
         } catch (ArithmeticException e) {
             tvResult.setText("Can't divide by 0");
         }
+    }
+
+    private List<String> loadHistoryEntries() {
+        List<String> list = new ArrayList<>();
+        String raw = historyPrefs.getString(KEY_HISTORY_JSON, "[]");
+        try {
+            JSONArray arr = new JSONArray(raw);
+            for (int i = 0; i < arr.length(); i++) {
+                String item = arr.optString(i, "").trim();
+                if (!item.isEmpty()) {
+                    list.add(item);
+                }
+            }
+        } catch (Exception ignored) {}
+        return list;
+    }
+
+    private void saveHistoryEntry(String expr, String result) {
+        String entry = expr + " = " + result;
+        List<String> list = loadHistoryEntries();
+        if (!list.isEmpty() && entry.equals(list.get(0))) {
+            return;
+        }
+        list.add(0, entry);
+        while (list.size() > MAX_HISTORY_ITEMS) {
+            list.remove(list.size() - 1);
+        }
+        JSONArray arr = new JSONArray();
+        for (String s : list) {
+            arr.put(s);
+        }
+        historyPrefs.edit().putString(KEY_HISTORY_JSON, arr.toString()).apply();
+    }
+
+    private void showHistoryDialog() {
+        List<String> entries = loadHistoryEntries();
+        if (entries.isEmpty()) {
+            new MaterialAlertDialogBuilder(this)
+                    .setTitle("History")
+                    .setMessage("No calculations yet.")
+                    .setPositiveButton("OK", null)
+                    .show();
+            return;
+        }
+        String[] items = entries.toArray(new String[0]);
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("History")
+                .setItems(items, (dialog, which) -> {
+                    String selected = items[which];
+                    int eqIdx = selected.lastIndexOf(" = ");
+                    if (eqIdx >= 0 && eqIdx + 3 < selected.length()) {
+                        expression = selected.substring(eqIdx + 3).trim();
+                        justEvaluated = true;
+                        updateDisplay(true);
+                    }
+                })
+                .setNeutralButton("Clear", (dialog, which) -> {
+                    historyPrefs.edit().remove(KEY_HISTORY_JSON).apply();
+                    Toast.makeText(this, "History cleared", Toast.LENGTH_SHORT).show();
+                })
+                .setPositiveButton("Close", null)
+                .show();
     }
 
     private void updateDisplay(boolean hidePreview) {
