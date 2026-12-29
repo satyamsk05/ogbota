@@ -1,17 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">PocketCloud</string>
-    <string name="app_subtitle">Personal Cloud File Server</string>
-    <string name="btn_start_server">Start Server</string>
-    <string name="btn_stop_server">Stop Server</string>
-    <string name="btn_copy_link">Copy Link</string>
+    <string name="app_subtitle">Telegram Media Bot</string>
+    <string name="btn_start_bot">Start Bot</string>
+    <string name="btn_stop_bot">Stop Bot</string>
     <string name="btn_settings">Settings</string>
     <string name="btn_check_updates">Check Updates</string>
     <string name="status_online">Online</string>
-    <string name="status_starting">Starting…</string>
     <string name="status_offline">Offline</string>
-    <string name="url_placeholder">Start the server to generate a public HTTPS link</string>
-    <string name="default_password_warning">Default password: ChangeMe123! — Tap to set your own in Settings.</string>
-    <string name="notif_channel_name">Cloud File Server</string>
-    <string name="notif_channel_desc">Keeps PocketCloud file server and Cloudflare tunnel running in the background.</string>
+    <string name="notif_channel_name">Telegram Media Bot</string>
+    <string name="notif_channel_desc">Keeps PocketCloud Telegram bot running in the background.</string>
 </resources>

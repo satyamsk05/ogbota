@@ -16,42 +16,33 @@ import android.os.PowerManager;
 import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
 
-import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-public class CloudServerService extends Service
-        implements TunnelManager.TunnelListener, TelegramBotService.CommandListener {
+public class CloudServerService extends Service implements TelegramBotService.CommandListener {
 
-    public enum ServerState {
+    public enum BotState {
         OFFLINE,
-        STARTING,
         ONLINE
     }
 
     private static final int MAX_DIAG_LINES = 30;
-    private static volatile ServerState currentState = ServerState.OFFLINE;
-    private static volatile String currentTunnelUrl = null;
-    private static volatile String lastStatusMessage = "Ready to launch on localhost:" + AppConfig.SERVER_PORT;
+    private static volatile BotState currentState = BotState.OFFLINE;
+    private static volatile String lastStatusMessage = "Ready to start Telegram bot";
     private static volatile long startTimeMs = 0L;
     private static final Deque<String> diagnosticsLog = new ArrayDeque<>();
 
     private final ExecutorService controlExecutor = Executors.newSingleThreadExecutor();
 
-    private FileServer fileServer;
-    private TunnelManager tunnelManager;
+    private PrefsManager prefs;
     private TelegramBotService telegramBot;
     private PowerManager.WakeLock wakeLock;
     private WifiManager.WifiLock wifiLock;
 
-    public static ServerState getCurrentState() {
+    public static BotState getCurrentState() {
         return currentState;
-    }
-
-    public static String getCurrentTunnelUrl() {
-        return currentTunnelUrl;
     }
 
     public static String getLastStatusMessage() {
@@ -66,7 +57,9 @@ public class CloudServerService extends Service
                 sb.append(line);
             }
         }
-        return sb.length() == 0 ? "No logs yet. Tap Start Server to view tunnel & Telegram output." : sb.toString();
+        return sb.length() == 0
+                ? "No logs yet. Tap Start Bot to begin listening on Telegram."
+                : sb.toString();
     }
 
     private static void appendDiag(String line) {
@@ -89,7 +82,7 @@ public class CloudServerService extends Service
     public void onCreate() {
         super.onCreate();
         createNotificationChannel();
-        tunnelManager = new TunnelManager(this, this);
+        prefs = new PrefsManager(this);
         telegramBot = new TelegramBotService(this, this);
         acquireLocks();
     }
@@ -102,9 +95,9 @@ public class CloudServerService extends Service
         }
 
         if (AppConfig.ACTION_STOP.equals(action)) {
-            promoteToForeground("Stopping server…");
+            promoteToForeground("Stopping Telegram bot…");
             controlExecutor.execute(() -> {
-                stopAllComponents();
+                stopBot();
                 stopForeground(STOP_FOREGROUND_REMOVE);
                 stopSelf();
             });
@@ -112,170 +105,83 @@ public class CloudServerService extends Service
         }
 
         if (AppConfig.ACTION_RESTART.equals(action)) {
-            promoteToForeground("Restarting server…");
-            controlExecutor.execute(this::restartServerAndTunnel);
+            promoteToForeground("Restarting Telegram bot…");
+            controlExecutor.execute(this::restartBot);
             return START_STICKY;
         }
 
-        promoteToForeground("Starting file server…");
-        controlExecutor.execute(this::startServerAndTunnel);
+        promoteToForeground("Starting Telegram bot…");
+        controlExecutor.execute(this::startBot);
         return START_STICKY;
     }
 
-    private void startServerAndTunnel() {
-        if (currentState == ServerState.ONLINE && fileServer != null && tunnelManager.isRunning()) {
-            broadcastState(currentState, currentTunnelUrl, lastStatusMessage);
-            return;
-        }
-
-        clearDiag();
-        appendDiag("Starting local HTTP server on " + AppConfig.BIND_HOST + ":" + AppConfig.SERVER_PORT);
-        updateState(ServerState.STARTING, null, "Starting HTTP server & public tunnel…");
-        stopComponentsQuietly();
-
-        try {
-            fileServer = new FileServer(this, AppConfig.BIND_HOST, AppConfig.SERVER_PORT);
-            fileServer.start(30_000, false);
-            startTimeMs = System.currentTimeMillis();
-            appendDiag("Local HTTP server running.");
-        } catch (IOException e) {
-            appendDiag("HTTP bind failed: " + e.getMessage());
-            updateState(ServerState.OFFLINE, null,
-                    "Failed to bind port " + AppConfig.SERVER_PORT + ": " + e.getMessage());
+    private void startBot() {
+        String token = prefs.getTelegramBotToken();
+        String chatId = prefs.getTelegramChatId();
+        if (!AppConfig.isTelegramConfigured(token, chatId)) {
+            appendDiag("Telegram Bot Token or Chat ID is missing.");
+            updateState(BotState.OFFLINE, "Configure Telegram Bot Token & Chat ID in Settings");
             stopForeground(STOP_FOREGROUND_REMOVE);
             stopSelf();
             return;
         }
 
+        if (currentState == BotState.ONLINE) {
+            broadcastState(currentState, lastStatusMessage);
+            return;
+        }
+
+        clearDiag();
+        startTimeMs = System.currentTimeMillis();
         telegramBot.startPolling();
-        telegramBot.sendServerStartedAlert();
-        tunnelManager.start(AppConfig.SERVER_PORT);
+        telegramBot.sendBotStartedAlert();
+        updateState(BotState.ONLINE, "Listening on Telegram (chat " + chatId + ")");
     }
 
-    private void restartServerAndTunnel() {
-        updateState(ServerState.STARTING, null, "Restarting server & generating new tunnel URL…");
-        stopComponentsQuietly();
+    private void restartBot() {
         if (telegramBot != null) {
             telegramBot.stopPolling();
         }
-        startServerAndTunnel();
+        currentState = BotState.OFFLINE;
+        startBot();
     }
 
-    private void stopComponentsQuietly() {
-        if (tunnelManager != null) {
-            tunnelManager.stop();
-        }
-        if (fileServer != null) {
-            fileServer.stop();
-            fileServer = null;
-        }
-    }
-
-    private void stopAllComponents() {
+    private void stopBot() {
         if (telegramBot != null) {
             telegramBot.stopPolling();
         }
-        stopComponentsQuietly();
         startTimeMs = 0L;
-        appendDiag("Server stopped.");
-        updateState(ServerState.OFFLINE, null, "Server stopped");
+        appendDiag("Bot stopped.");
+        updateState(BotState.OFFLINE, "Bot stopped");
     }
 
     @Override
-    public void onTunnelUrlReady(String url) {
-        if (fileServer != null) {
-            fileServer.setPublicTunnelUrl(url);
-        }
-        appendDiag("Tunnel ready: " + url);
-        updateState(ServerState.ONLINE, url, "Serving /storage/emulated/0 securely");
-        telegramBot.sendTunnelAlert(url);
-    }
-
-    @Override
-    public void onTunnelError(String error) {
-        if (fileServer != null) {
-            fileServer.setPublicTunnelUrl("");
-        }
-        appendDiag("Tunnel error: " + error);
-        if (fileServer != null && fileServer.isAlive()) {
-            updateState(ServerState.STARTING, null, "Tunnel error: " + error);
-        } else {
-            updateState(ServerState.OFFLINE, null, error);
-        }
-        telegramBot.sendTunnelErrorAlert(error);
-    }
-
-    @Override
-    public void onTunnelLog(String logLine) {
-        appendDiag(logLine);
-        broadcastState(currentState, currentTunnelUrl, lastStatusMessage);
-    }
-
-    @Override
-    public void onTunnelStopped(int exitCode, String lastLine) {
-        if (fileServer != null) {
-            fileServer.setPublicTunnelUrl("");
-        }
-        String detail = "Tunnel stopped (code " + exitCode + "): " + lastLine;
-        appendDiag(detail);
-        if (fileServer != null && fileServer.isAlive()) {
-            updateState(ServerState.STARTING, null, detail);
-        }
-        telegramBot.sendTunnelErrorAlert(detail);
-    }
-
-    @Override
-    public String getActiveTunnelUrl() {
-        return currentTunnelUrl;
-    }
-
-    @Override
-    public boolean isTunnelAlive() {
-        return tunnelManager != null && tunnelManager.isRunning();
-    }
-
-    @Override
-    public long getServerUptimeMs() {
+    public long getBotUptimeMs() {
         return startTimeMs > 0 ? (System.currentTimeMillis() - startTimeMs) : 0L;
     }
 
     @Override
-    public void onRequestRestartTunnel() {
-        controlExecutor.execute(() -> {
-            if (fileServer == null || !fileServer.isAlive()) {
-                restartServerAndTunnel();
-            } else {
-                appendDiag("Restarting Ngrok tunnel...");
-                updateState(ServerState.STARTING, null, "Generating fresh tunnel link…");
-                tunnelManager.start(AppConfig.SERVER_PORT);
-            }
-        });
-    }
-
-    @Override
-    public void onRequestFullRestart() {
-        controlExecutor.execute(this::restartServerAndTunnel);
+    public void onRequestRestart() {
+        controlExecutor.execute(this::restartBot);
     }
 
     @Override
     public void onTelegramStatus(String statusMessage) {
         appendDiag(statusMessage);
-        broadcastState(currentState, currentTunnelUrl, lastStatusMessage);
+        broadcastState(currentState, lastStatusMessage);
     }
 
-    private void updateState(ServerState state, String url, String message) {
+    private void updateState(BotState state, String message) {
         currentState = state;
-        currentTunnelUrl = url;
         lastStatusMessage = message;
-        updateNotification(url != null ? url : message);
-        broadcastState(state, url, message);
+        updateNotification(message);
+        broadcastState(state, message);
     }
 
-    private void broadcastState(ServerState state, String url, String message) {
+    private void broadcastState(BotState state, String message) {
         Intent intent = new Intent(AppConfig.ACTION_STATE_CHANGED);
         intent.setPackage(getPackageName());
         intent.putExtra(AppConfig.EXTRA_STATE, state.name());
-        intent.putExtra(AppConfig.EXTRA_URL, url == null ? "" : url);
         intent.putExtra(AppConfig.EXTRA_MESSAGE, message == null ? "" : message);
         intent.putExtra(AppConfig.EXTRA_DIAGNOSTICS, getDiagnosticsText());
         sendBroadcast(intent);
@@ -344,7 +250,7 @@ public class CloudServerService extends Service
     private void acquireLocks() {
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
         if (pm != null && wakeLock == null) {
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PocketCloud::ServerWakeLock");
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PocketCloud::BotWakeLock");
             wakeLock.setReferenceCounted(false);
             wakeLock.acquire();
         }
@@ -375,11 +281,9 @@ public class CloudServerService extends Service
         if (telegramBot != null) {
             telegramBot.shutdown();
         }
-        stopComponentsQuietly();
         controlExecutor.shutdownNow();
         releaseLocks();
-        currentState = ServerState.OFFLINE;
-        currentTunnelUrl = null;
+        currentState = BotState.OFFLINE;
         startTimeMs = 0L;
         super.onDestroy();
     }

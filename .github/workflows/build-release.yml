@@ -49,18 +49,6 @@ jobs:
         with:
           gradle-version: "8.6"
 
-      - name: Download ngrok ARM64 binary
-        run: |
-          mkdir -p app/src/main/jniLibs/arm64-v8a /tmp/ngrok
-          curl -fsSL \
-            "https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-linux-arm64.tgz" \
-            -o /tmp/ngrok/ngrok.tgz
-          tar -xzf /tmp/ngrok/ngrok.tgz -C /tmp/ngrok
-          mv /tmp/ngrok/ngrok app/src/main/jniLibs/arm64-v8a/libngrok.so
-          chmod +x app/src/main/jniLibs/arm64-v8a/libngrok.so
-          rm -rf /tmp/ngrok
-          ls -lh app/src/main/jniLibs/arm64-v8a/libngrok.so
-
       - name: Compute version metadata
         id: ver
         run: |
@@ -133,8 +121,6 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.OGBOTA || secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || '5151528867' }}
-          NGROK_AUTHTOKEN: ${{ secrets.NGROK_AUTHTOKEN }}
-          NGROK_DOMAIN: ${{ secrets.NGROK_DOMAIN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -148,6 +134,7 @@ jobs:
         run: |
           mv app/build/outputs/apk/debug/app-debug.apk \
              "app/build/outputs/apk/debug/PocketCloud-v${{ steps.ver.outputs.version_name }}.apk"
+          ls -lh "app/build/outputs/apk/debug/PocketCloud-v${{ steps.ver.outputs.version_name }}.apk"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

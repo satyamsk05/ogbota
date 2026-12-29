@@ -6,20 +6,15 @@ public final class AppConfig {
 
     private AppConfig() {}
 
-    public static final int SERVER_PORT = 8080;
-    public static final String BIND_HOST = "127.0.0.1";
     public static final String ROOT_STORAGE_PATH = "/storage/emulated/0";
-    public static final String NGROK_LIB_NAME = "libngrok.so";
 
-    // Placeholder constants shown in Settings before user enters real credentials
+    // Placeholder constants shown before credentials are configured
     public static final String PLACEHOLDER_TELEGRAM_BOT_TOKEN = "YOUR_TELEGRAM_BOT_TOKEN";
     public static final String PLACEHOLDER_TELEGRAM_CHAT_ID = "YOUR_TELEGRAM_CHAT_ID";
-    public static final String PLACEHOLDER_NGROK_AUTHTOKEN = "YOUR_NGROK_AUTHTOKEN";
-    public static final String DEFAULT_SERVER_PASSWORD = "ChangeMe123!";
     public static final String PLACEHOLDER_GITHUB_REPO = "owner/repo";
 
     // Notification
-    public static final String NOTIFICATION_CHANNEL_ID = "pocket_cloud_server_channel";
+    public static final String NOTIFICATION_CHANNEL_ID = "pocket_cloud_bot_channel";
     public static final int NOTIFICATION_ID = 1001;
 
     // Service Actions
@@ -30,7 +25,6 @@ public final class AppConfig {
     // Internal UI Broadcast
     public static final String ACTION_STATE_CHANGED = "com.personalcloud.fileserver.action.STATE_CHANGED";
     public static final String EXTRA_STATE = "state";
-    public static final String EXTRA_URL = "url";
     public static final String EXTRA_MESSAGE = "message";
     public static final String EXTRA_DIAGNOSTICS = "diagnostics";
 
@@ -44,12 +38,6 @@ public final class AppConfig {
         return token != null && !token.trim().isEmpty()
                 && !token.equals(PLACEHOLDER_TELEGRAM_BOT_TOKEN)
                 && chatId != null && CHAT_ID_PATTERN.matcher(chatId.trim()).matches();
-    }
-
-    public static boolean isNgrokConfigured(String authtoken) {
-        return authtoken != null
-                && !authtoken.trim().isEmpty()
-                && !authtoken.trim().equals(PLACEHOLDER_NGROK_AUTHTOKEN);
     }
 
     public static boolean isValidGithubRepo(String repo) {

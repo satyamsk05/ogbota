@@ -28,7 +28,6 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 
 import com.google.android.material.button.MaterialButton;
-import com.google.android.material.card.MaterialCardView;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.textfield.TextInputEditText;
 
@@ -38,14 +37,11 @@ public class MainActivity extends AppCompatActivity {
     private UpdateManager updateManager;
 
     private TextView tvVersion;
-    private MaterialCardView cardPasswordWarning;
     private LinearLayout badgeStatus;
     private View dotStatus;
     private TextView tvStatusBadge;
     private TextView tvStatusDetail;
-    private TextView tvTunnelUrl;
-    private MaterialButton btnCopyLink;
-    private MaterialButton btnToggleServer;
+    private MaterialButton btnToggleBot;
     private TextView tvStorageStatus;
     private MaterialButton btnStoragePerm;
     private TextView tvBatteryStatus;
@@ -54,23 +50,21 @@ public class MainActivity extends AppCompatActivity {
     private TextView tvRepoSummary;
     private TextView tvDiagnostics;
 
-    private String displayedUrl = "";
     private boolean stateReceiverRegistered = false;
 
     private final BroadcastReceiver stateReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
             String stateName = intent.getStringExtra(AppConfig.EXTRA_STATE);
-            String url = intent.getStringExtra(AppConfig.EXTRA_URL);
             String message = intent.getStringExtra(AppConfig.EXTRA_MESSAGE);
             String diag = intent.getStringExtra(AppConfig.EXTRA_DIAGNOSTICS);
-            CloudServerService.ServerState state = CloudServerService.ServerState.OFFLINE;
+            CloudServerService.BotState state = CloudServerService.BotState.OFFLINE;
             if (stateName != null) {
                 try {
-                    state = CloudServerService.ServerState.valueOf(stateName);
+                    state = CloudServerService.BotState.valueOf(stateName);
                 } catch (IllegalArgumentException ignored) {}
             }
-            renderServerState(state, url, message);
+            renderBotState(state, message);
             if (diag != null && tvDiagnostics != null) {
                 tvDiagnostics.setText(diag);
             }
@@ -83,7 +77,7 @@ public class MainActivity extends AppCompatActivity {
 
     private final ActivityResultLauncher<String> notificationPermissionLauncher =
             registerForActivityResult(new ActivityResultContracts.RequestPermission(),
-                    granted -> startCloudService());
+                    granted -> startBotService());
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -97,25 +91,20 @@ public class MainActivity extends AppCompatActivity {
         wireActions();
         refreshConfigSummary();
         updatePermissionStatuses();
-        renderServerState(
+        renderBotState(
                 CloudServerService.getCurrentState(),
-                CloudServerService.getCurrentTunnelUrl(),
                 CloudServerService.getLastStatusMessage());
 
-        // Check GitHub Releases automatically on launch
         updateManager.checkForUpdates(false);
     }
 
     private void bindViews() {
         tvVersion = findViewById(R.id.tvVersion);
-        cardPasswordWarning = findViewById(R.id.cardPasswordWarning);
         badgeStatus = findViewById(R.id.badgeStatus);
         dotStatus = findViewById(R.id.dotStatus);
         tvStatusBadge = findViewById(R.id.tvStatusBadge);
         tvStatusDetail = findViewById(R.id.tvStatusDetail);
-        tvTunnelUrl = findViewById(R.id.tvTunnelUrl);
-        btnCopyLink = findViewById(R.id.btnCopyLink);
-        btnToggleServer = findViewById(R.id.btnToggleServer);
+        btnToggleBot = findViewById(R.id.btnToggleBot);
         tvStorageStatus = findViewById(R.id.tvStorageStatus);
         btnStoragePerm = findViewById(R.id.btnStoragePerm);
         tvBatteryStatus = findViewById(R.id.tvBatteryStatus);
@@ -124,7 +113,7 @@ public class MainActivity extends AppCompatActivity {
         tvRepoSummary = findViewById(R.id.tvRepoSummary);
         tvDiagnostics = findViewById(R.id.tvDiagnostics);
 
-        tvVersion.setText("Personal Cloud File Server · v" + BuildConfig.VERSION_NAME
+        tvVersion.setText("Telegram Media Bot · v" + BuildConfig.VERSION_NAME
                 + " (#" + BuildConfig.VERSION_CODE + ")");
         tvDiagnostics.setText(CloudServerService.getDiagnosticsText());
     }
@@ -133,8 +122,6 @@ public class MainActivity extends AppCompatActivity {
         View.OnClickListener openSettings = v -> showSettingsDialog();
         findViewById(R.id.btnSettings).setOnClickListener(openSettings);
         findViewById(R.id.btnOpenSettings).setOnClickListener(openSettings);
-        cardPasswordWarning.setOnClickListener(openSettings);
-
         findViewById(R.id.btnTestTelegram).setOnClickListener(v -> runTelegramTest());
         findViewById(R.id.btnCopyLog).setOnClickListener(v -> copyDiagnosticsLog());
 
@@ -143,8 +130,7 @@ public class MainActivity extends AppCompatActivity {
             updateManager.checkForUpdates(true);
         });
 
-        btnCopyLink.setOnClickListener(v -> copyTunnelUrl());
-        btnToggleServer.setOnClickListener(v -> handleToggleServer());
+        btnToggleBot.setOnClickListener(v -> handleToggleBot());
         btnStoragePerm.setOnClickListener(v -> requestStorageAccess());
         btnBatteryOpt.setOnClickListener(v -> requestBatteryExemption());
     }
@@ -165,9 +151,8 @@ public class MainActivity extends AppCompatActivity {
         super.onResume();
         updatePermissionStatuses();
         refreshConfigSummary();
-        renderServerState(
+        renderBotState(
                 CloudServerService.getCurrentState(),
-                CloudServerService.getCurrentTunnelUrl(),
                 CloudServerService.getLastStatusMessage());
         if (tvDiagnostics != null) {
             tvDiagnostics.setText(CloudServerService.getDiagnosticsText());
@@ -196,10 +181,8 @@ public class MainActivity extends AppCompatActivity {
         super.onDestroy();
     }
 
-    private void handleToggleServer() {
-        CloudServerService.ServerState state = CloudServerService.getCurrentState();
-        if (state == CloudServerService.ServerState.ONLINE
-                || state == CloudServerService.ServerState.STARTING) {
+    private void handleToggleBot() {
+        if (CloudServerService.getCurrentState() == CloudServerService.BotState.ONLINE) {
             Intent stopIntent = new Intent(this, CloudServerService.class);
             stopIntent.setAction(AppConfig.ACTION_STOP);
             startService(stopIntent);
@@ -209,10 +192,16 @@ public class MainActivity extends AppCompatActivity {
         if (!hasAllFilesAccess()) {
             new MaterialAlertDialogBuilder(this)
                     .setTitle("Storage Access Needed")
-                    .setMessage("Grant \"All files access\" so PocketCloud can serve your internal storage.")
+                    .setMessage("Grant \"All files access\" so PocketCloud can send your photos and videos on Telegram.")
                     .setNegativeButton("Cancel", null)
                     .setPositiveButton("Grant Access", (d, w) -> requestStorageAccess())
                     .show();
+            return;
+        }
+
+        if (!AppConfig.isTelegramConfigured(prefs.getTelegramBotToken(), prefs.getTelegramChatId())) {
+            showSettingsDialog();
+            Toast.makeText(this, "Enter Telegram Bot Token & Chat ID first.", Toast.LENGTH_SHORT).show();
             return;
         }
 
@@ -223,63 +212,36 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
 
-        startCloudService();
+        startBotService();
     }
 
-    private void startCloudService() {
+    private void startBotService() {
         Intent startIntent = new Intent(this, CloudServerService.class);
         startIntent.setAction(AppConfig.ACTION_START);
         ContextCompat.startForegroundService(this, startIntent);
     }
 
-    private void renderServerState(CloudServerService.ServerState state, String url, String message) {
-        displayedUrl = (url == null) ? "" : url.trim();
-
-        if (state == CloudServerService.ServerState.ONLINE) {
+    private void renderBotState(CloudServerService.BotState state, String message) {
+        if (state == CloudServerService.BotState.ONLINE) {
             badgeStatus.setBackgroundResource(R.drawable.bg_status_online);
             dotStatus.setBackgroundColor(ContextCompat.getColor(this, R.color.status_online_dot));
             tvStatusBadge.setText(R.string.status_online);
             tvStatusBadge.setTextColor(ContextCompat.getColor(this, R.color.status_online_text));
-            btnToggleServer.setText(R.string.btn_stop_server);
-            btnToggleServer.setBackgroundTintList(
-                    ColorStateList.valueOf(ContextCompat.getColor(this, R.color.danger_primary)));
-        } else if (state == CloudServerService.ServerState.STARTING) {
-            badgeStatus.setBackgroundResource(R.drawable.bg_status_starting);
-            dotStatus.setBackgroundColor(ContextCompat.getColor(this, R.color.status_starting_dot));
-            tvStatusBadge.setText(R.string.status_starting);
-            tvStatusBadge.setTextColor(ContextCompat.getColor(this, R.color.status_starting_text));
-            btnToggleServer.setText(R.string.btn_stop_server);
-            btnToggleServer.setBackgroundTintList(
+            btnToggleBot.setText(R.string.btn_stop_bot);
+            btnToggleBot.setBackgroundTintList(
                     ColorStateList.valueOf(ContextCompat.getColor(this, R.color.danger_primary)));
         } else {
             badgeStatus.setBackgroundResource(R.drawable.bg_status_offline);
             dotStatus.setBackgroundColor(ContextCompat.getColor(this, R.color.status_offline_dot));
             tvStatusBadge.setText(R.string.status_offline);
             tvStatusBadge.setTextColor(ContextCompat.getColor(this, R.color.status_offline_text));
-            btnToggleServer.setText(R.string.btn_start_server);
-            btnToggleServer.setBackgroundTintList(
+            btnToggleBot.setText(R.string.btn_start_bot);
+            btnToggleBot.setBackgroundTintList(
                     ColorStateList.valueOf(ContextCompat.getColor(this, R.color.brand_primary)));
         }
 
         if (message != null && !message.isEmpty()) {
             tvStatusDetail.setText(message);
-        }
-
-        if (!displayedUrl.isEmpty()) {
-            tvTunnelUrl.setText(displayedUrl);
-            btnCopyLink.setEnabled(true);
-        } else {
-            tvTunnelUrl.setText(R.string.url_placeholder);
-            btnCopyLink.setEnabled(false);
-        }
-    }
-
-    private void copyTunnelUrl() {
-        if (displayedUrl.isEmpty()) return;
-        ClipboardManager cb = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-        if (cb != null) {
-            cb.setPrimaryClip(ClipData.newPlainText("PocketCloud URL", displayedUrl));
-            Toast.makeText(this, "Public link copied", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -289,7 +251,7 @@ public class MainActivity extends AppCompatActivity {
         ClipboardManager cb = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (cb != null) {
             cb.setPrimaryClip(ClipData.newPlainText("PocketCloud Log", text));
-            Toast.makeText(this, "Connection log copied", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Activity log copied", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -301,7 +263,7 @@ public class MainActivity extends AppCompatActivity {
             if (isFinishing() || isDestroyed()) return;
             new MaterialAlertDialogBuilder(this)
                     .setTitle(ok ? "Telegram Working" : "Telegram Test Failed")
-                    .setMessage(detail + (ok ? "" : "\n\nTip: Open your bot in Telegram, tap START, and verify numeric Chat ID (not @username)."))
+                    .setMessage(detail + (ok ? "" : "\n\nTip: Open your bot in Telegram, tap START, and verify numeric Chat ID."))
                     .setPositiveButton("OK", null)
                     .show();
         }));
@@ -311,53 +273,28 @@ public class MainActivity extends AppCompatActivity {
         View view = LayoutInflater.from(this).inflate(R.layout.dialog_settings, null);
         TextInputEditText etBotToken = view.findViewById(R.id.etBotToken);
         TextInputEditText etChatId = view.findViewById(R.id.etChatId);
-        TextInputEditText etPassword = view.findViewById(R.id.etServerPassword);
-        TextInputEditText etNgrokToken = view.findViewById(R.id.etNgrokToken);
-        TextInputEditText etNgrokDomain = view.findViewById(R.id.etNgrokDomain);
         TextInputEditText etRepo = view.findViewById(R.id.etGithubRepo);
         TextInputEditText etGithubToken = view.findViewById(R.id.etGithubToken);
 
         etBotToken.setText(prefs.getTelegramBotToken());
         etChatId.setText(prefs.getTelegramChatId());
-        etNgrokToken.setText(prefs.getNgrokAuthtoken());
-        etNgrokDomain.setText(prefs.getNgrokDomain());
         etRepo.setText(prefs.getGithubRepo());
         etGithubToken.setText(prefs.getGithubToken());
 
         new MaterialAlertDialogBuilder(this)
-                .setTitle("Server Settings")
+                .setTitle("Bot Settings")
                 .setView(view)
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Save", (dialog, which) -> {
-                    String token = textOf(etBotToken);
-                    String chatId = textOf(etChatId);
-                    String newPassword = etPassword.getText() == null ? "" : etPassword.getText().toString();
-                    String ngrokToken = textOf(etNgrokToken);
-                    String ngrokDomain = textOf(etNgrokDomain);
-                    String repo = textOf(etRepo);
-                    String githubToken = textOf(etGithubToken);
-
-                    prefs.setTelegramBotToken(token);
-                    prefs.setTelegramChatId(chatId);
-                    prefs.setNgrokAuthtoken(ngrokToken);
-                    prefs.setNgrokDomain(ngrokDomain);
-                    prefs.setGithubRepo(repo);
-                    prefs.setGithubToken(githubToken);
-
-                    if (!newPassword.isEmpty()) {
-                        if (newPassword.length() < 6) {
-                            Toast.makeText(this,
-                                    "Password must be at least 6 characters — previous password kept.",
-                                    Toast.LENGTH_LONG).show();
-                        } else {
-                            prefs.setServerPassword(newPassword);
-                        }
-                    }
+                    prefs.setTelegramBotToken(textOf(etBotToken));
+                    prefs.setTelegramChatId(textOf(etChatId));
+                    prefs.setGithubRepo(textOf(etRepo));
+                    prefs.setGithubToken(textOf(etGithubToken));
 
                     refreshConfigSummary();
                     Toast.makeText(this, "Settings saved", Toast.LENGTH_SHORT).show();
 
-                    if (CloudServerService.getCurrentState() != CloudServerService.ServerState.OFFLINE) {
+                    if (CloudServerService.getCurrentState() == CloudServerService.BotState.ONLINE) {
                         Intent restart = new Intent(this, CloudServerService.class);
                         restart.setAction(AppConfig.ACTION_RESTART);
                         ContextCompat.startForegroundService(this, restart);
@@ -367,13 +304,9 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void refreshConfigSummary() {
-        cardPasswordWarning.setVisibility(prefs.isUsingDefaultPassword() ? View.VISIBLE : View.GONE);
-
         boolean tgReady = AppConfig.isTelegramConfigured(
                 prefs.getTelegramBotToken(), prefs.getTelegramChatId());
-        boolean ngrokReady = AppConfig.isNgrokConfigured(prefs.getNgrokAuthtoken());
-        tvTelegramSummary.setText("Telegram Bot: " + (tgReady ? "Configured" : "Not configured")
-                + "  ·  Tunnel: " + (ngrokReady ? "Ngrok" : "Not configured"));
+        tvTelegramSummary.setText("Telegram Bot: " + (tgReady ? "Configured" : "Not configured"));
 
         String repo = prefs.getGithubRepo();
         boolean repoReady = AppConfig.isValidGithubRepo(repo);
@@ -430,15 +363,15 @@ public class MainActivity extends AppCompatActivity {
     private void updatePermissionStatuses() {
         boolean storageOk = hasAllFilesAccess();
         tvStorageStatus.setText(storageOk
-                ? "Granted · Full access to /storage/emulated/0"
-                : "Required to browse /storage/emulated/0");
+                ? "Granted · Ready to send photos & videos"
+                : "Required to read photos & videos");
         btnStoragePerm.setText(storageOk ? "Granted" : "Grant");
         btnStoragePerm.setEnabled(!storageOk);
 
         boolean batteryOk = isBatteryOptimizationExempt();
         tvBatteryStatus.setText(batteryOk
-                ? "Exempt · Server stays alive in background"
-                : "Prevents Android from stopping the server");
+                ? "Exempt · Bot stays alive in background"
+                : "Prevents Android from stopping the bot");
         btnBatteryOpt.setText(batteryOk ? "Done" : "Exempt");
         btnBatteryOpt.setEnabled(!batteryOk);
     }

@@ -37,11 +37,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class TelegramBotService {
 
     public interface CommandListener {
-        String getActiveTunnelUrl();
-        boolean isTunnelAlive();
-        long getServerUptimeMs();
-        void onRequestRestartTunnel();
-        void onRequestFullRestart();
+        long getBotUptimeMs();
+        void onRequestRestart();
         void onTelegramStatus(String statusMessage);
     }
 
@@ -142,46 +139,17 @@ public class TelegramBotService {
         sendExecutor.shutdownNow();
     }
 
-    public void sendServerStartedAlert() {
+    public void sendBotStartedAlert() {
         String token = prefs.getTelegramBotToken();
         String chatId = prefs.getTelegramChatId();
         if (!AppConfig.isTelegramConfigured(token, chatId)) {
             return;
         }
-        String html = "<b>PocketCloud Started</b>\n"
-                + "Local file server is running. Creating public tunnel link…\n\n"
-                + "Direct Telegram commands:\n"
+        String html = "<b>PocketCloud Online</b>\n\n"
+                + "Commands:\n"
                 + "• <code>photo</code> / <code>stop photo</code>\n"
-                + "• <code>video</code> / <code>stop video</code>";
-        sendMessageAsync(token, chatId, html, null);
-    }
-
-    public void sendTunnelAlert(String tunnelUrl) {
-        String token = prefs.getTelegramBotToken();
-        String chatId = prefs.getTelegramChatId();
-        if (!AppConfig.isTelegramConfigured(token, chatId) || tunnelUrl == null) {
-            return;
-        }
-        String safeUrl = escapeHtml(tunnelUrl);
-        String html = "<b>PocketCloud is Online</b>\n\n"
-                + "Your secure file server is ready:\n"
-                + "<a href=\"" + safeUrl + "\">Open PocketCloud</a>\n\n"
-                + "Direct URL: <code>" + safeUrl + "</code>\n\n"
-                + "Media commands:\n"
-                + "<code>photo</code> · <code>stop photo</code> · <code>video</code> · <code>stop video</code> · <code>reset</code>\n"
-                + "Server: <code>/link</code> <code>/status</code> <code>/restart</code>";
-        sendMessageAsync(token, chatId, html, null);
-    }
-
-    public void sendTunnelErrorAlert(String errorDetail) {
-        String token = prefs.getTelegramBotToken();
-        String chatId = prefs.getTelegramChatId();
-        if (!AppConfig.isTelegramConfigured(token, chatId)) {
-            return;
-        }
-        String html = "<b>PocketCloud Tunnel Error</b>\n"
-                + "Could not generate public URL:\n<code>"
-                + escapeHtml(truncate(errorDetail, 300)) + "</code>";
+                + "• <code>video</code> / <code>stop video</code>\n"
+                + "• <code>stop</code> · <code>reset</code> · <code>/status</code>";
         sendMessageAsync(token, chatId, html, null);
     }
 
@@ -194,7 +162,7 @@ public class TelegramBotService {
             String[] result = postSendMessage(
                     token.trim(),
                     chatId.trim(),
-                    "<b>PocketCloud Connected!</b>\nYour Telegram bot alerts and remote commands are working.");
+                    "<b>PocketCloud Connected!</b>\nSend <code>photo</code> or <code>video</code> to receive media directly here.");
             callback.onResult("OK".equals(result[0]), result[1]);
         }, "TelegramTest").start();
     }
@@ -273,7 +241,7 @@ public class TelegramBotService {
         // Authorization check: only accept commands from the configured owner Chat ID
         String incomingChatId = String.valueOf(chat.optLong("id", 0));
         if (!configuredChatId.equals(incomingChatId)) {
-            reportStatus("Ignored Telegram command from unauthorized chat " + incomingChatId);
+            reportStatus("Ignored command from unauthorized chat " + incomingChatId);
             return;
         }
 
@@ -284,7 +252,6 @@ public class TelegramBotService {
                 .replaceAll("\\s+", " ")
                 .trim();
 
-        // Strip bot @username suffix if present on first token
         String[] parts = normalized.split(" ");
         int atIdx = parts[0].indexOf('@');
         if (atIdx >= 0) {
@@ -333,13 +300,11 @@ public class TelegramBotService {
                 boolean hadVideo = videoRunning.get();
                 stopMediaSending(MediaKind.PHOTO, false, null, null);
                 stopMediaSending(MediaKind.VIDEO, false, null, null);
-                if (hadPhoto || hadVideo) {
-                    sendMessageAsync(token, configuredChatId,
-                            "Stopped sending photos &amp; videos.", null);
-                } else {
-                    sendMessageAsync(token, configuredChatId,
-                            "Nothing is currently sending.", null);
-                }
+                sendMessageAsync(token, configuredChatId,
+                        (hadPhoto || hadVideo)
+                                ? "Stopped sending photos &amp; videos."
+                                : "Nothing is currently sending.",
+                        null);
                 return;
 
             case "reset":
@@ -348,12 +313,8 @@ public class TelegramBotService {
                 sentPhotos.clear();
                 sentVideos.clear();
                 sendMessageAsync(token, configuredChatId,
-                        "Sent media history cleared. Type <code>photo</code> or <code>video</code> to start from the newest files again.", null);
-                return;
-
-            case "/link":
-            case "link":
-                handleLinkCommand(token, configuredChatId);
+                        "History cleared. Type <code>photo</code> or <code>video</code> to start from the newest files again.",
+                        null);
                 return;
 
             case "/status":
@@ -363,27 +324,24 @@ public class TelegramBotService {
 
             case "/restart":
             case "restart":
-                sendMessageAsync(token, configuredChatId,
-                        "Restarting the file server and generating a fresh tunnel link…", null);
-                listener.onRequestFullRestart();
+                sendMessageAsync(token, configuredChatId, "Restarting Telegram bot…", null);
+                listener.onRequestRestart();
                 return;
 
             case "/start":
             case "/help":
             case "help":
                 sendMessageAsync(token, configuredChatId,
-                        "<b>PocketCloud Commands</b>\n\n"
-                                + "<b>Direct Media:</b>\n"
+                        "<b>PocketCloud Telegram Commands</b>\n\n"
                                 + "<code>photo</code> – Send photos (newest first)\n"
                                 + "<code>stop photo</code> – Stop sending photos\n"
                                 + "<code>video</code> – Send videos (newest first, up to 49 MB)\n"
                                 + "<code>stop video</code> – Stop sending videos\n"
                                 + "<code>stop</code> – Stop both\n"
-                                + "<code>reset</code> – Reset already-sent history\n\n"
-                                + "<b>Server:</b>\n"
-                                + "<code>/link</code> – Active public URL\n"
+                                + "<code>reset</code> – Reset already-sent history\n"
                                 + "<code>/status</code> – Battery, storage &amp; uptime\n"
-                                + "<code>/restart</code> – Restart server &amp; new link", null);
+                                + "<code>/restart</code> – Restart bot",
+                        null);
                 return;
 
             default:
@@ -442,10 +400,9 @@ public class TelegramBotService {
         }
 
         if (notifyUser && token != null && chatId != null) {
-            String msg = wasRunning
-                    ? "Stopping " + label + "s…"
-                    : "No " + label + " stream is running right now.";
-            sendMessageAsync(token, chatId, msg, null);
+            sendMessageAsync(token, chatId,
+                    wasRunning ? "Stopping " + label + "s…" : "No " + label + " stream is running.",
+                    null);
         }
     }
 
@@ -465,7 +422,7 @@ public class TelegramBotService {
             File root = resolveStorageRoot();
             if (root == null || !root.exists() || root.listFiles() == null) {
                 sendMessageAsync(token, chatId,
-                        "Cannot read phone storage. Open PocketCloud app and grant <b>All files access</b>.", null);
+                        "Cannot read storage. Open PocketCloud and grant <b>All files access</b>.", null);
                 return;
             }
 
@@ -483,17 +440,17 @@ public class TelegramBotService {
 
             if (pending.isEmpty()) {
                 String msg = allFiles.isEmpty()
-                        ? "No " + label + "s found on phone storage."
-                        : "All " + allFiles.size() + " " + label + "s were already sent. Type <code>reset</code> to send again.";
+                        ? "No " + label + "s found on storage."
+                        : "All " + allFiles.size() + " " + label + "s were already sent. Type <code>reset</code> to resend.";
                 sendMessageAsync(token, chatId, msg, null);
                 return;
             }
 
-            String limitNote = isPhoto ? "" : " (videos over 49 MB are skipped due to Telegram limit)";
+            String limitNote = isPhoto ? "" : " (over 49 MB skipped due to Telegram limit)";
             sendMessageAsync(token, chatId,
-                    "Started sending <b>" + pending.size() + " " + label + "(s)</b> (newest first)" + limitNote
-                            + ".\nType <code>stop " + label + "</code> anytime to stop.", null);
-            reportStatus("Telegram " + label + " stream started (" + pending.size() + " queued).");
+                    "Sending <b>" + pending.size() + " " + label + "(s)</b> (newest first)" + limitNote
+                            + ".\nType <code>stop " + label + "</code> to stop.", null);
+            reportStatus("Sending " + label + "s (" + pending.size() + " queued).");
 
             for (File file : pending) {
                 if (stopFlag.get() || !running.get()) {
@@ -511,18 +468,17 @@ public class TelegramBotService {
                 }
 
                 String caption = file.getName() + " (" + formatBytes(size) + ")";
-                int[] uploadOutcome = uploadMediaWithRetry(kind, token, chatId, file, caption, stopFlag);
+                int[] outcome = uploadMediaWithRetry(kind, token, chatId, file, caption, stopFlag);
                 if (stopFlag.get() || !running.get()) {
                     break;
                 }
 
-                if (uploadOutcome[0] == 1) {
+                if (outcome[0] == 1) {
                     sentCount++;
                     sentSet.add(file.getAbsolutePath());
                 } else {
                     failedCount++;
-                    reportStatus("Telegram " + label + " upload failed: " + file.getName()
-                            + " (HTTP " + uploadOutcome[1] + ")");
+                    reportStatus("Failed " + label + ": " + file.getName() + " (HTTP " + outcome[1] + ")");
                 }
 
                 if (!sleepInterruptible(delayMs, stopFlag)) {
@@ -530,24 +486,17 @@ public class TelegramBotService {
                 }
             }
 
-            if (stopFlag.get()) {
-                sendMessageAsync(token, chatId,
-                        "Stopped " + label + "s. Sent: <b>" + sentCount + "</b>"
-                                + (skippedTooLarge > 0 ? ", skipped (&gt;49 MB): " + skippedTooLarge : "")
-                                + (failedCount > 0 ? ", failed: " + failedCount : "") + ".", null);
-                reportStatus("Telegram " + label + " stream stopped (sent=" + sentCount + ").");
-            } else {
-                sendMessageAsync(token, chatId,
-                        "Done! Sent <b>" + sentCount + "</b> " + label + "(s)"
-                                + (skippedTooLarge > 0 ? ", skipped (&gt;49 MB): " + skippedTooLarge : "")
-                                + (failedCount > 0 ? ", failed: " + failedCount : "") + ".", null);
-                reportStatus("Telegram " + label + " stream finished (sent=" + sentCount + ").");
-            }
+            String summary = (stopFlag.get() ? "Stopped " : "Done! Sent ")
+                    + label + "(s): <b>" + sentCount + "</b>"
+                    + (skippedTooLarge > 0 ? ", skipped (&gt;49 MB): " + skippedTooLarge : "")
+                    + (failedCount > 0 ? ", failed: " + failedCount : "") + ".";
+            sendMessageAsync(token, chatId, summary, null);
+            reportStatus((stopFlag.get() ? "Stopped " : "Finished ") + label + " stream (sent=" + sentCount + ").");
         } catch (Exception e) {
             if (!stopFlag.get()) {
-                reportStatus("Telegram " + label + " error: " + sanitizeError(e.getMessage(), token));
+                reportStatus(label + " error: " + sanitizeError(e.getMessage(), token));
                 sendMessageAsync(token, chatId,
-                        "Error while sending " + label + "s: <code>"
+                        "Error sending " + label + "s: <code>"
                                 + escapeHtml(truncate(sanitizeError(e.getMessage(), token), 200)) + "</code>", null);
             }
         } finally {
@@ -562,9 +511,6 @@ public class TelegramBotService {
         }
     }
 
-    /**
-     * Returns int[]{successFlag(1|0), lastHttpCode}.
-     */
     private int[] uploadMediaWithRetry(
             MediaKind kind,
             String token,
@@ -608,7 +554,6 @@ public class TelegramBotService {
                 }
                 continue;
             }
-            // If sendPhoto fails due to Telegram photo constraints (dimensions/format), fall back to sendDocument
             if (isPhoto && "sendPhoto".equals(method) && res.httpCode == 400 && attempt == 0) {
                 method = "sendDocument";
                 fieldName = "document";
@@ -804,38 +749,17 @@ public class TelegramBotService {
         return filename.substring(dot + 1).toLowerCase(Locale.ROOT);
     }
 
-    private void handleLinkCommand(String token, String chatId) {
-        String url = listener.getActiveTunnelUrl();
-        if (url != null && listener.isTunnelAlive()) {
-            String safeUrl = escapeHtml(url);
-            sendMessageAsync(token, chatId,
-                    "<b>Active PocketCloud Link</b>\n"
-                            + "<a href=\"" + safeUrl + "\">Open PocketCloud</a>\n<code>"
-                            + safeUrl + "</code>", null);
-        } else {
-            sendMessageAsync(token, chatId,
-                    "Tunnel is currently offline. Restarting it now — I will send the new link as soon as it is ready.",
-                    null);
-            listener.onRequestRestartTunnel();
-        }
-    }
-
     private void handleStatusCommand(String token, String chatId) {
         String battery = readBatteryStatus();
         String storage = readStorageStatus();
-        String uptime = formatDuration(listener.getServerUptimeMs());
-        String tunnelUrl = listener.getActiveTunnelUrl();
-        String tunnelState = (tunnelUrl != null && listener.isTunnelAlive())
-                ? "<code>" + escapeHtml(tunnelUrl) + "</code>"
-                : "Offline";
+        String uptime = formatDuration(listener.getBotUptimeMs());
 
         String msg = "<b>PocketCloud Status</b>\n"
                 + "• Battery: " + escapeHtml(battery) + "\n"
                 + "• Storage Free: " + escapeHtml(storage) + "\n"
                 + "• Uptime: " + escapeHtml(uptime) + "\n"
-                + "• Photo stream: " + (photoRunning.get() ? "Sending" : "Idle") + "\n"
-                + "• Video stream: " + (videoRunning.get() ? "Sending" : "Idle") + "\n"
-                + "• Tunnel: " + tunnelState;
+                + "• Photos: " + (photoRunning.get() ? "Sending" : "Idle") + "\n"
+                + "• Videos: " + (videoRunning.get() ? "Sending" : "Idle");
         sendMessageAsync(token, chatId, msg, null);
     }
 

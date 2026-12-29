@@ -31,14 +31,6 @@ def ciGithubRepo = project.hasProperty('githubRepo')
         ? project.property('githubRepo').toString()
         : (System.getenv('GITHUB_REPOSITORY') ?: '')
 
-def ciNgrokAuthtoken = project.hasProperty('ngrokAuthtoken')
-        ? project.property('ngrokAuthtoken').toString()
-        : (System.getenv('NGROK_AUTHTOKEN') ?: '')
-
-def ciNgrokDomain = project.hasProperty('ngrokDomain')
-        ? project.property('ngrokDomain').toString()
-        : (System.getenv('NGROK_DOMAIN') ?: '')
-
 def ciKeystorePath = System.getenv('KEYSTORE_PATH') ?: ''
 def ciKeystorePassword = System.getenv('KEYSTORE_PASSWORD') ?: ''
 def ciKeyAlias = System.getenv('KEY_ALIAS') ?: ''
@@ -58,12 +50,6 @@ android {
         buildConfigField "String", "DEFAULT_TELEGRAM_BOT_TOKEN", "\"${escapeBuildConfig(ciTelegramBotToken)}\""
         buildConfigField "String", "DEFAULT_TELEGRAM_CHAT_ID", "\"${escapeBuildConfig(ciTelegramChatId)}\""
         buildConfigField "String", "DEFAULT_GITHUB_REPO", "\"${escapeBuildConfig(ciGithubRepo)}\""
-        buildConfigField "String", "DEFAULT_NGROK_AUTHTOKEN", "\"${escapeBuildConfig(ciNgrokAuthtoken)}\""
-        buildConfigField "String", "DEFAULT_NGROK_DOMAIN", "\"${escapeBuildConfig(ciNgrokDomain)}\""
-
-        ndk {
-            abiFilters 'arm64-v8a'
-        }
     }
 
     buildFeatures {
@@ -88,7 +74,8 @@ android {
             debuggable true
         }
         release {
-            minifyEnabled false
+            minifyEnabled true
+            shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
@@ -99,11 +86,6 @@ android {
     }
 
     packaging {
-        jniLibs {
-            // Required so Android extracts libngrok.so with execute (+x) permissions
-            // into nativeLibraryDir, allowing ProcessBuilder execution under W^X rules.
-            useLegacyPackaging = true
-        }
         resources {
             excludes += [
                 '/META-INF/{AL2.0,LGPL2.1}',
@@ -119,5 +101,4 @@ dependencies {
     implementation 'androidx.appcompat:appcompat:1.6.1'
     implementation 'com.google.android.material:material:1.11.0'
     implementation 'androidx.core:core:1.13.1'
-    implementation 'org.nanohttpd:nanohttpd:2.3.1'
 }
