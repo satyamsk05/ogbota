@@ -1,6 +1,7 @@
 package com.personalcloud.fileserver;
 
 import android.content.Context;
+import android.os.Environment;
 import android.webkit.MimeTypeMap;
 
 import org.json.JSONArray;
@@ -52,7 +53,14 @@ public class FileServer extends NanoHTTPD {
     public FileServer(Context context, String host, int port) throws IOException {
         super(host, port);
         this.prefs = new PrefsManager(context);
-        this.rootDir = new File(AppConfig.ROOT_STORAGE_PATH).getCanonicalFile();
+        File candidate = new File(AppConfig.ROOT_STORAGE_PATH);
+        if (!candidate.exists() || !candidate.isDirectory()) {
+            File ext = Environment.getExternalStorageDirectory();
+            if (ext != null && ext.exists()) {
+                candidate = ext;
+            }
+        }
+        this.rootDir = candidate.getCanonicalFile();
     }
 
     public void setPublicTunnelUrl(String url) {
@@ -191,25 +199,38 @@ public class FileServer extends NanoHTTPD {
         }
 
         File[] children = dir.listFiles();
-        JSONArray items = new JSONArray();
-        if (children != null) {
-            Arrays.sort(children, Comparator
-                    .comparing((File f) -> !f.isDirectory())
-                    .thenComparing(f -> f.getName().toLowerCase(Locale.ROOT)));
+        if (children == null) {
+            return jsonError(Response.Status.FORBIDDEN,
+                    "Cannot read storage folder. Open PocketCloud app and grant All Files Access.");
+        }
 
-            for (File f : children) {
-                if (!f.canRead()) continue;
+        Arrays.sort(children, Comparator
+                .comparing((File f) -> !f.isDirectory())
+                .thenComparing(f -> {
+                    String n = f.getName();
+                    return n == null ? "" : n.toLowerCase(Locale.ROOT);
+                }));
+
+        JSONArray items = new JSONArray();
+        for (File f : children) {
+            try {
+                if (f == null || !f.canRead()) continue;
                 String itemRel = toRelativePath(f);
-                String mime = f.isDirectory() ? "inode/directory" : detectMimeType(f.getName());
+                String name = f.getName();
+                if (name == null || name.isEmpty()) continue;
+                boolean isDir = f.isDirectory();
+                String mime = isDir ? "inode/directory" : detectMimeType(name);
                 JSONObject obj = new JSONObject();
-                obj.put("name", f.getName());
+                obj.put("name", name);
                 obj.put("path", itemRel);
-                obj.put("isDir", f.isDirectory());
-                obj.put("size", f.isDirectory() ? 0L : f.length());
+                obj.put("isDir", isDir);
+                obj.put("size", isDir ? 0L : f.length());
                 obj.put("modified", f.lastModified());
                 obj.put("mime", mime);
-                obj.put("kind", classifyKind(f.isDirectory(), f.getName(), mime));
+                obj.put("kind", classifyKind(isDir, name, mime));
                 items.put(obj);
+            } catch (SecurityException | IOException | JSONException ignored) {
+                // Skip unreadable or out-of-root entries instead of breaking the whole folder
             }
         }
 
@@ -813,7 +834,7 @@ public class FileServer extends NanoHTTPD {
         res.addHeader("Referrer-Policy", "no-referrer");
         res.addHeader("Content-Security-Policy",
                 "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-                        + "img-src 'self' data:; media-src 'self'; object-src 'none'; "
+                        + "img-src 'self' data:; media-src 'self'; connect-src 'self'; object-src 'none'; "
                         + "base-uri 'none'; frame-ancestors 'none'");
         return res;
     }
@@ -1007,10 +1028,20 @@ public class FileServer extends NanoHTTPD {
                 + "tdAct.appendChild(acts);tr.appendChild(tdAct);tb.appendChild(tr);});"
                 + "}"
                 + "function load(p){"
-                + "fetch('/api/files?path='+encodeURIComponent(p||''),{headers:{'X-Requested-With':'PocketCloud'}})"
-                + ".then(function(r){if(r.status===401){window.location='/login';return null}return r.json()})"
-                + ".then(function(d){if(!d)return;if(d.error){toast(d.error);return}curPath=d.path||'';allItems=d.items||[];renderCrumbs();renderList()})"
-                + ".catch(function(){toast('Failed to load folder')});"
+                + "var em=document.getElementById('empty');var tb=document.getElementById('list');"
+                + "if(!allItems.length){em.textContent='Loading files…';em.style.display='block'}"
+                + "fetch('/api/files?path='+encodeURIComponent(p||''),{credentials:'same-origin',headers:{'X-Requested-With':'PocketCloud','ngrok-skip-browser-warning':'true'}})"
+                + ".then(function(r){"
+                + "if(r.status===401){window.location='/login';return null}"
+                + "return r.json().catch(function(){throw new Error('Server returned HTTP '+r.status)})"
+                + "})"
+                + ".then(function(d){"
+                + "if(!d)return;"
+                + "if(d.error){allItems=[];tb.textContent='';em.textContent=d.error;em.style.display='block';toast(d.error);return}"
+                + "em.textContent='This folder is empty.';"
+                + "curPath=d.path||'';allItems=d.items||[];renderCrumbs();renderList()"
+                + "})"
+                + ".catch(function(err){allItems=[];tb.textContent='';var msg=(err&&err.message)?err.message:'Failed to load folder';em.textContent=msg;em.style.display='block';toast(msg)});"
                 + "}"
                 + "function openPreview(it){"
                 + "var mb=document.getElementById('modalBody');mb.textContent='';"
