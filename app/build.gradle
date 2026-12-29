@@ -12,7 +12,11 @@ def resolvedVersionCode = project.hasProperty('appVersionCode')
 
 def escapeBuildConfig = { String val ->
     if (val == null) return ""
-    return val.replace("\\", "\\\\").replace("\"", "\\\"")
+    return val.replace("\r", "")
+            .replace("\n", "")
+            .trim()
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
 }
 
 def ciTelegramBotToken = project.hasProperty('telegramBotToken')
