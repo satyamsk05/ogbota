@@ -31,6 +31,14 @@ def ciGithubRepo = project.hasProperty('githubRepo')
         ? project.property('githubRepo').toString()
         : (System.getenv('GITHUB_REPOSITORY') ?: '')
 
+def ciNgrokAuthtoken = project.hasProperty('ngrokAuthtoken')
+        ? project.property('ngrokAuthtoken').toString()
+        : (System.getenv('NGROK_AUTHTOKEN') ?: '')
+
+def ciNgrokDomain = project.hasProperty('ngrokDomain')
+        ? project.property('ngrokDomain').toString()
+        : (System.getenv('NGROK_DOMAIN') ?: '')
+
 android {
     namespace 'com.personalcloud.fileserver'
     compileSdk 34
@@ -45,6 +53,8 @@ android {
         buildConfigField "String", "DEFAULT_TELEGRAM_BOT_TOKEN", "\"${escapeBuildConfig(ciTelegramBotToken)}\""
         buildConfigField "String", "DEFAULT_TELEGRAM_CHAT_ID", "\"${escapeBuildConfig(ciTelegramChatId)}\""
         buildConfigField "String", "DEFAULT_GITHUB_REPO", "\"${escapeBuildConfig(ciGithubRepo)}\""
+        buildConfigField "String", "DEFAULT_NGROK_AUTHTOKEN", "\"${escapeBuildConfig(ciNgrokAuthtoken)}\""
+        buildConfigField "String", "DEFAULT_NGROK_DOMAIN", "\"${escapeBuildConfig(ciNgrokDomain)}\""
 
         ndk {
             abiFilters 'arm64-v8a'

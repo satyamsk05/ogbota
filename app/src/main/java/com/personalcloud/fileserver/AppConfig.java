@@ -10,10 +10,12 @@ public final class AppConfig {
     public static final String BIND_HOST = "127.0.0.1";
     public static final String ROOT_STORAGE_PATH = "/storage/emulated/0";
     public static final String CLOUDFLARED_LIB_NAME = "libcloudflared.so";
+    public static final String NGROK_LIB_NAME = "libngrok.so";
 
     // Placeholder constants shown in Settings before user enters real credentials
     public static final String PLACEHOLDER_TELEGRAM_BOT_TOKEN = "YOUR_TELEGRAM_BOT_TOKEN";
     public static final String PLACEHOLDER_TELEGRAM_CHAT_ID = "YOUR_TELEGRAM_CHAT_ID";
+    public static final String PLACEHOLDER_NGROK_AUTHTOKEN = "YOUR_NGROK_AUTHTOKEN";
     public static final String DEFAULT_SERVER_PASSWORD = "ChangeMe123!";
     public static final String PLACEHOLDER_GITHUB_REPO = "owner/repo";
 
@@ -43,6 +45,12 @@ public final class AppConfig {
         return token != null && !token.trim().isEmpty()
                 && !token.equals(PLACEHOLDER_TELEGRAM_BOT_TOKEN)
                 && chatId != null && CHAT_ID_PATTERN.matcher(chatId.trim()).matches();
+    }
+
+    public static boolean isNgrokConfigured(String authtoken) {
+        return authtoken != null
+                && !authtoken.trim().isEmpty()
+                && !authtoken.trim().equals(PLACEHOLDER_NGROK_AUTHTOKEN);
     }
 
     public static boolean isValidGithubRepo(String repo) {

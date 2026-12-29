@@ -130,7 +130,7 @@ public class CloudServerService extends Service
 
         clearDiag();
         appendDiag("Starting local HTTP server on " + AppConfig.BIND_HOST + ":" + AppConfig.SERVER_PORT);
-        updateState(ServerState.STARTING, null, "Starting HTTP server & Cloudflare tunnel…");
+        updateState(ServerState.STARTING, null, "Starting HTTP server & public tunnel…");
         stopComponentsQuietly();
 
         try {

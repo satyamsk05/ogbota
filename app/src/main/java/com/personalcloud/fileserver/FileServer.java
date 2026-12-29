@@ -514,7 +514,13 @@ public class FileServer extends NanoHTTPD {
             return true;
         }
         String host = session.getHeaders().get("host");
-        return host != null && host.toLowerCase(Locale.ROOT).endsWith(".trycloudflare.com");
+        if (host == null) return false;
+        String lower = host.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".trycloudflare.com")
+                || lower.endsWith(".ngrok-free.app")
+                || lower.endsWith(".ngrok-free.dev")
+                || lower.endsWith(".ngrok.app")
+                || lower.endsWith(".ngrok.io");
     }
 
     private boolean passesOriginCheck(IHTTPSession session) {

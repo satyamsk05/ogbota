@@ -66,6 +66,39 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
+            android:hint="Ngrok Authtoken (recommended)"
+            app:endIconMode="password_toggle"
+            app:helperText="Bypasses ISP blocks on trycloudflare.com">
+
+            <com.google.android.material.textfield.TextInputEditText
+                android:id="@+id/etNgrokToken"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:inputType="textPassword"
+                android:singleLine="true" />
+        </com.google.android.material.textfield.TextInputLayout>
+
+        <com.google.android.material.textfield.TextInputLayout
+            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:hint="Ngrok Static Domain (optional)"
+            app:helperText="Example: my-phone.ngrok-free.app">
+
+            <com.google.android.material.textfield.TextInputEditText
+                android:id="@+id/etNgrokDomain"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:inputType="textNoSuggestions"
+                android:singleLine="true" />
+        </com.google.android.material.textfield.TextInputLayout>
+
+        <com.google.android.material.textfield.TextInputLayout
+            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
             android:hint="GitHub Repo (owner/repo)"
             app:helperText="Used for automatic OTA updates from Releases">
 

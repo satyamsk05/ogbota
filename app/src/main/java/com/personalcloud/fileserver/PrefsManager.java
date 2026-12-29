@@ -18,6 +18,8 @@ public class PrefsManager {
     private static final String KEY_BOT_TOKEN = "telegram_bot_token";
     private static final String KEY_CHAT_ID = "telegram_chat_id";
     private static final String KEY_GITHUB_REPO = "github_repo";
+    private static final String KEY_NGROK_AUTHTOKEN = "ngrok_authtoken";
+    private static final String KEY_NGROK_DOMAIN = "ngrok_domain";
     private static final String KEY_PASSWORD_HASH = "server_password_hash";
     private static final String KEY_PASSWORD_SALT = "server_password_salt";
     private static final String KEY_USING_DEFAULT_PASSWORD = "using_default_password";
@@ -62,6 +64,19 @@ public class PrefsManager {
             changed = true;
         }
 
+        String existingNgrok = prefs.getString(KEY_NGROK_AUTHTOKEN, "").trim();
+        if ((existingNgrok.isEmpty() || existingNgrok.equals(AppConfig.PLACEHOLDER_NGROK_AUTHTOKEN))
+                && !BuildConfig.DEFAULT_NGROK_AUTHTOKEN.isEmpty()) {
+            editor.putString(KEY_NGROK_AUTHTOKEN, BuildConfig.DEFAULT_NGROK_AUTHTOKEN.trim());
+            changed = true;
+        }
+
+        String existingDomain = prefs.getString(KEY_NGROK_DOMAIN, "").trim();
+        if (existingDomain.isEmpty() && !BuildConfig.DEFAULT_NGROK_DOMAIN.isEmpty()) {
+            editor.putString(KEY_NGROK_DOMAIN, BuildConfig.DEFAULT_NGROK_DOMAIN.trim());
+            changed = true;
+        }
+
         if (changed) {
             editor.commit();
         }
@@ -101,6 +116,27 @@ public class PrefsManager {
     public void setGithubRepo(String repo) {
         prefs.edit().putString(KEY_GITHUB_REPO,
                 repo == null ? "" : repo.trim()).commit();
+    }
+
+    public String getNgrokAuthtoken() {
+        String fallback = BuildConfig.DEFAULT_NGROK_AUTHTOKEN.isEmpty()
+                ? ""
+                : BuildConfig.DEFAULT_NGROK_AUTHTOKEN;
+        return prefs.getString(KEY_NGROK_AUTHTOKEN, fallback);
+    }
+
+    public void setNgrokAuthtoken(String token) {
+        prefs.edit().putString(KEY_NGROK_AUTHTOKEN,
+                token == null ? "" : token.trim()).commit();
+    }
+
+    public String getNgrokDomain() {
+        return prefs.getString(KEY_NGROK_DOMAIN, BuildConfig.DEFAULT_NGROK_DOMAIN);
+    }
+
+    public void setNgrokDomain(String domain) {
+        prefs.edit().putString(KEY_NGROK_DOMAIN,
+                domain == null ? "" : domain.trim()).commit();
     }
 
     public boolean isUsingDefaultPassword() {

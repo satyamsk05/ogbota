@@ -10,3 +10,4 @@ coverage/
 app/build/
 local.properties
 app/src/main/jniLibs/arm64-v8a/libcloudflared.so
+app/src/main/jniLibs/arm64-v8a/libngrok.so

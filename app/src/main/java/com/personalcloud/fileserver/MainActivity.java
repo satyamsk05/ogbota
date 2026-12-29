@@ -308,10 +308,14 @@ public class MainActivity extends AppCompatActivity {
         TextInputEditText etBotToken = view.findViewById(R.id.etBotToken);
         TextInputEditText etChatId = view.findViewById(R.id.etChatId);
         TextInputEditText etPassword = view.findViewById(R.id.etServerPassword);
+        TextInputEditText etNgrokToken = view.findViewById(R.id.etNgrokToken);
+        TextInputEditText etNgrokDomain = view.findViewById(R.id.etNgrokDomain);
         TextInputEditText etRepo = view.findViewById(R.id.etGithubRepo);
 
         etBotToken.setText(prefs.getTelegramBotToken());
         etChatId.setText(prefs.getTelegramChatId());
+        etNgrokToken.setText(prefs.getNgrokAuthtoken());
+        etNgrokDomain.setText(prefs.getNgrokDomain());
         etRepo.setText(prefs.getGithubRepo());
 
         new MaterialAlertDialogBuilder(this)
@@ -322,10 +326,14 @@ public class MainActivity extends AppCompatActivity {
                     String token = textOf(etBotToken);
                     String chatId = textOf(etChatId);
                     String newPassword = etPassword.getText() == null ? "" : etPassword.getText().toString();
+                    String ngrokToken = textOf(etNgrokToken);
+                    String ngrokDomain = textOf(etNgrokDomain);
                     String repo = textOf(etRepo);
 
                     prefs.setTelegramBotToken(token);
                     prefs.setTelegramChatId(chatId);
+                    prefs.setNgrokAuthtoken(ngrokToken);
+                    prefs.setNgrokDomain(ngrokDomain);
                     prefs.setGithubRepo(repo);
 
                     if (!newPassword.isEmpty()) {
@@ -355,7 +363,9 @@ public class MainActivity extends AppCompatActivity {
 
         boolean tgReady = AppConfig.isTelegramConfigured(
                 prefs.getTelegramBotToken(), prefs.getTelegramChatId());
-        tvTelegramSummary.setText("Telegram Bot: " + (tgReady ? "Configured" : "Not configured"));
+        boolean ngrokReady = AppConfig.isNgrokConfigured(prefs.getNgrokAuthtoken());
+        tvTelegramSummary.setText("Telegram Bot: " + (tgReady ? "Configured" : "Not configured")
+                + "  ·  Tunnel: " + (ngrokReady ? "Ngrok" : "Cloudflare"));
 
         String repo = prefs.getGithubRepo();
         boolean repoReady = AppConfig.isValidGithubRepo(repo);
