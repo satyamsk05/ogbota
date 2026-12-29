@@ -7,6 +7,8 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.Arrays;
@@ -122,6 +124,7 @@ public class TunnelManager {
 
     private void readOutputLoop(Process proc) {
         boolean urlReported = false;
+        boolean selfCheckStarted = false;
         String lastMeaningfulLine = "";
         int exitCode = -1;
 
@@ -141,6 +144,13 @@ public class TunnelManager {
                     currentUrl = foundUrl;
                     urlReported = true;
                     listener.onTunnelUrlReady(foundUrl);
+                }
+                if (urlReported && !selfCheckStarted && clean.contains("Registered tunnel connection")) {
+                    selfCheckStarted = true;
+                    String checkUrl = currentUrl;
+                    Thread checker = new Thread(() -> runPublicReachabilityCheck(checkUrl), "TunnelCheck");
+                    checker.setDaemon(true);
+                    checker.start();
                 }
             }
             if (!stopping.get()) {
@@ -164,6 +174,37 @@ public class TunnelManager {
                 }
                 recordLine("cloudflared exited (code=" + exitCode + ")");
                 listener.onTunnelStopped(exitCode, lastMeaningfulLine);
+            }
+        }
+    }
+
+    private void runPublicReachabilityCheck(String baseUrl) {
+        if (baseUrl == null || baseUrl.isEmpty() || stopping.get()) return;
+        for (int attempt = 1; attempt <= 3 && !stopping.get(); attempt++) {
+            HttpURLConnection conn = null;
+            try {
+                Thread.sleep(attempt == 1 ? 4_000L : 5_000L);
+                if (stopping.get()) return;
+                conn = (HttpURLConnection) new URL(baseUrl + "/login").openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(10_000);
+                conn.setReadTimeout(10_000);
+                conn.setInstanceFollowRedirects(false);
+                int code = conn.getResponseCode();
+                String msg = "Public URL check (" + baseUrl + "): HTTP " + code
+                        + (code >= 200 && code < 400 ? " OK" : "");
+                recordLine(msg);
+                listener.onTunnelLog(msg);
+                return;
+            } catch (Exception e) {
+                String err = "Public URL check #" + attempt + " failed: "
+                        + e.getClass().getSimpleName() + ": " + e.getMessage();
+                recordLine(err);
+                listener.onTunnelLog(err);
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
             }
         }
     }

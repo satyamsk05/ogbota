@@ -155,7 +155,13 @@ public class FileServer extends NanoHTTPD {
                     buildLoginHtml("Malformed login request.")));
         }
 
-        String password = getFirstParam(session, "password");
+        String password = extractFormParam(session, files, "password");
+        if (password.isEmpty()) {
+            return withSecurityHeaders(newFixedLengthResponse(
+                    Response.Status.UNAUTHORIZED, "text/html; charset=utf-8",
+                    buildLoginHtml("Please enter your password.")));
+        }
+
         if (prefs.verifyPassword(password)) {
             failedAttempts.remove(clientKey);
             String token = generateSessionToken();
@@ -169,7 +175,7 @@ public class FileServer extends NanoHTTPD {
         recordFailedAttempt(clientKey);
         return withSecurityHeaders(newFixedLengthResponse(
                 Response.Status.UNAUTHORIZED, "text/html; charset=utf-8",
-                buildLoginHtml("Incorrect password.")));
+                buildLoginHtml("Incorrect password. Check the password set in app Settings (default: ChangeMe123!).")));
     }
 
     private Response handleListFiles(IHTTPSession session) throws IOException, JSONException {
@@ -371,7 +377,7 @@ public class FileServer extends NanoHTTPD {
             return jsonError(Response.Status.BAD_REQUEST, "Malformed request");
         }
         String parentRel = getQueryParam(session, "path");
-        String folderName = sanitizeFilename(getFirstParam(session, "name"));
+        String folderName = sanitizeFilename(extractFormParam(session, files, "name"));
         if (folderName == null) {
             return jsonError(Response.Status.BAD_REQUEST, "Invalid folder name");
         }
@@ -585,9 +591,45 @@ public class FileServer extends NanoHTTPD {
         return "";
     }
 
+    @SuppressWarnings("deprecation")
+    private String extractFormParam(IHTTPSession session, Map<String, String> files, String key) {
+        String val = getFirstParam(session, key);
+        if (!val.isEmpty()) {
+            return val;
+        }
+        Map<String, String> legacy = session.getParms();
+        if (legacy != null) {
+            String legacyVal = legacy.get(key);
+            if (legacyVal != null && !legacyVal.isEmpty()) {
+                return legacyVal;
+            }
+        }
+        String postData = files == null ? null : files.get("postData");
+        if (postData != null && !postData.isEmpty()) {
+            for (String pair : postData.split("&")) {
+                int eq = pair.indexOf('=');
+                if (eq > 0) {
+                    String k = urlDecodeFormField(pair.substring(0, eq));
+                    if (key.equals(k)) {
+                        return urlDecodeFormField(pair.substring(eq + 1));
+                    }
+                }
+            }
+        }
+        return "";
+    }
+
     private String getFirstParam(IHTTPSession session, String key) {
         List<String> values = session.getParameters().get(key);
         return (values != null && !values.isEmpty()) ? values.get(0) : "";
+    }
+
+    private static String urlDecodeFormField(String s) {
+        try {
+            return URLDecoder.decode(s, StandardCharsets.UTF_8.name());
+        } catch (Exception e) {
+            return s;
+        }
     }
 
     private static String urlDecodePreservePlus(String s) {

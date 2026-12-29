@@ -66,7 +66,7 @@ public class PrefsManager {
 
     public void setTelegramBotToken(String token) {
         prefs.edit().putString(KEY_BOT_TOKEN,
-                token == null ? "" : token.trim()).apply();
+                token == null ? "" : token.trim()).commit();
     }
 
     public String getTelegramChatId() {
@@ -78,7 +78,7 @@ public class PrefsManager {
 
     public void setTelegramChatId(String chatId) {
         prefs.edit().putString(KEY_CHAT_ID,
-                chatId == null ? "" : chatId.trim()).apply();
+                chatId == null ? "" : chatId.trim()).commit();
     }
 
     public String getGithubRepo() {
@@ -90,7 +90,7 @@ public class PrefsManager {
 
     public void setGithubRepo(String repo) {
         prefs.edit().putString(KEY_GITHUB_REPO,
-                repo == null ? "" : repo.trim()).apply();
+                repo == null ? "" : repo.trim()).commit();
     }
 
     public boolean isUsingDefaultPassword() {
@@ -131,7 +131,7 @@ public class PrefsManager {
                 .putString(KEY_PASSWORD_SALT, Base64.encodeToString(salt, Base64.NO_WRAP))
                 .putString(KEY_PASSWORD_HASH, Base64.encodeToString(hash, Base64.NO_WRAP))
                 .putBoolean(KEY_USING_DEFAULT_PASSWORD, isDefault)
-                .apply();
+                .commit();
     }
 
     private static byte[] hashPassword(String password, byte[] salt) {

@@ -31,7 +31,7 @@ public class CloudServerService extends Service
         ONLINE
     }
 
-    private static final int MAX_DIAG_LINES = 18;
+    private static final int MAX_DIAG_LINES = 30;
     private static volatile ServerState currentState = ServerState.OFFLINE;
     private static volatile String currentTunnelUrl = null;
     private static volatile String lastStatusMessage = "Ready to launch on localhost:" + AppConfig.SERVER_PORT;

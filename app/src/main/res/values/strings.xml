@@ -11,7 +11,7 @@
     <string name="status_starting">Starting…</string>
     <string name="status_offline">Offline</string>
     <string name="url_placeholder">Start the server to generate a public HTTPS link</string>
-    <string name="default_password_warning">Using the default login password. Tap to set your own in Settings.</string>
+    <string name="default_password_warning">Default password: ChangeMe123! — Tap to set your own in Settings.</string>
     <string name="notif_channel_name">Cloud File Server</string>
     <string name="notif_channel_desc">Keeps PocketCloud file server and Cloudflare tunnel running in the background.</string>
 </resources>
