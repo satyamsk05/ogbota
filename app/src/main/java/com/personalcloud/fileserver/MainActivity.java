@@ -9,7 +9,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
-import android.content.res.ColorStateList;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -41,7 +40,6 @@ public class MainActivity extends AppCompatActivity {
     private View dotStatus;
     private TextView tvStatusBadge;
     private TextView tvStatusDetail;
-    private MaterialButton btnToggleBot;
     private TextView tvStorageStatus;
     private MaterialButton btnStoragePerm;
     private TextView tvBatteryStatus;
@@ -87,11 +85,7 @@ public class MainActivity extends AppCompatActivity {
             registerForActivityResult(new ActivityResultContracts.RequestPermission(),
                     granted -> {
                         launchPromptInFlight = false;
-                        if (CloudServerService.getCurrentState() != CloudServerService.BotState.ONLINE
-                                && hasAllFilesAccess()
-                                && AppConfig.isTelegramConfigured(prefs.getTelegramBotToken(), prefs.getTelegramChatId())) {
-                            startBotService();
-                        }
+                        ensureBotRunning();
                     });
 
     @Override
@@ -134,7 +128,6 @@ public class MainActivity extends AppCompatActivity {
         dotStatus = findViewById(R.id.dotStatus);
         tvStatusBadge = findViewById(R.id.tvStatusBadge);
         tvStatusDetail = findViewById(R.id.tvStatusDetail);
-        btnToggleBot = findViewById(R.id.btnToggleBot);
         tvStorageStatus = findViewById(R.id.tvStorageStatus);
         btnStoragePerm = findViewById(R.id.btnStoragePerm);
         tvBatteryStatus = findViewById(R.id.tvBatteryStatus);
@@ -160,7 +153,6 @@ public class MainActivity extends AppCompatActivity {
             updateManager.checkForUpdates(true);
         });
 
-        btnToggleBot.setOnClickListener(v -> handleToggleBot());
         btnStoragePerm.setOnClickListener(v -> requestStorageAccess());
         btnBatteryOpt.setOnClickListener(v -> requestBatteryExemption());
     }
@@ -228,7 +220,22 @@ public class MainActivity extends AppCompatActivity {
             askedNotifOnLaunch = true;
             launchPromptInFlight = true;
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
+            return;
         }
+        ensureBotRunning();
+    }
+
+    private void ensureBotRunning() {
+        if (CloudServerService.getCurrentState() == CloudServerService.BotState.ONLINE) {
+            return;
+        }
+        if (!hasAllFilesAccess()) {
+            return;
+        }
+        if (!AppConfig.isTelegramConfigured(prefs.getTelegramBotToken(), prefs.getTelegramChatId())) {
+            return;
+        }
+        startBotService();
     }
 
     @Override
@@ -250,40 +257,6 @@ public class MainActivity extends AppCompatActivity {
         super.onDestroy();
     }
 
-    private void handleToggleBot() {
-        if (CloudServerService.getCurrentState() == CloudServerService.BotState.ONLINE) {
-            Intent stopIntent = new Intent(this, CloudServerService.class);
-            stopIntent.setAction(AppConfig.ACTION_STOP);
-            startService(stopIntent);
-            return;
-        }
-
-        if (!hasAllFilesAccess()) {
-            new MaterialAlertDialogBuilder(this)
-                    .setTitle("Storage Access Needed")
-                    .setMessage("Grant \"All files access\" so PocketCloud can send your photos and videos on Telegram.")
-                    .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Grant Access", (d, w) -> requestStorageAccess())
-                    .show();
-            return;
-        }
-
-        if (!AppConfig.isTelegramConfigured(prefs.getTelegramBotToken(), prefs.getTelegramChatId())) {
-            showSettingsDialog();
-            Toast.makeText(this, "Enter Telegram Bot Token & Chat ID first.", Toast.LENGTH_SHORT).show();
-            return;
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED) {
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
-            return;
-        }
-
-        startBotService();
-    }
-
     private void startBotService() {
         Intent startIntent = new Intent(this, CloudServerService.class);
         startIntent.setAction(AppConfig.ACTION_START);
@@ -296,17 +269,11 @@ public class MainActivity extends AppCompatActivity {
             dotStatus.setBackgroundColor(ContextCompat.getColor(this, R.color.status_online_dot));
             tvStatusBadge.setText(R.string.status_online);
             tvStatusBadge.setTextColor(ContextCompat.getColor(this, R.color.status_online_text));
-            btnToggleBot.setText(R.string.btn_stop_bot);
-            btnToggleBot.setBackgroundTintList(
-                    ColorStateList.valueOf(ContextCompat.getColor(this, R.color.danger_primary)));
         } else {
             badgeStatus.setBackgroundResource(R.drawable.bg_status_offline);
             dotStatus.setBackgroundColor(ContextCompat.getColor(this, R.color.status_offline_dot));
             tvStatusBadge.setText(R.string.status_offline);
             tvStatusBadge.setTextColor(ContextCompat.getColor(this, R.color.status_offline_text));
-            btnToggleBot.setText(R.string.btn_start_bot);
-            btnToggleBot.setBackgroundTintList(
-                    ColorStateList.valueOf(ContextCompat.getColor(this, R.color.brand_primary)));
         }
 
         if (message != null && !message.isEmpty()) {
@@ -367,6 +334,8 @@ public class MainActivity extends AppCompatActivity {
                         Intent restart = new Intent(this, CloudServerService.class);
                         restart.setAction(AppConfig.ACTION_RESTART);
                         ContextCompat.startForegroundService(this, restart);
+                    } else {
+                        ensureBotRunning();
                     }
                 })
                 .show();

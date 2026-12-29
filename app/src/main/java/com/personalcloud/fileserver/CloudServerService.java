@@ -58,7 +58,7 @@ public class CloudServerService extends Service implements TelegramBotService.Co
             }
         }
         return sb.length() == 0
-                ? "No logs yet. Tap Start Bot to begin listening on Telegram."
+                ? "Waiting for permissions — bot starts automatically once ready."
                 : sb.toString();
     }
 
