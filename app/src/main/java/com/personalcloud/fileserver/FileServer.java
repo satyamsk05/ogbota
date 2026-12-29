@@ -47,11 +47,16 @@ public class FileServer extends NanoHTTPD {
     private final SecureRandom secureRandom = new SecureRandom();
     private final ConcurrentHashMap<String, Long> sessions = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Deque<Long>> failedAttempts = new ConcurrentHashMap<>();
+    private volatile String publicTunnelHost = "";
 
     public FileServer(Context context, String host, int port) throws IOException {
         super(host, port);
         this.prefs = new PrefsManager(context);
         this.rootDir = new File(AppConfig.ROOT_STORAGE_PATH).getCanonicalFile();
+    }
+
+    public void setPublicTunnelUrl(String url) {
+        this.publicTunnelHost = normalizeHost(url);
     }
 
     @Override
@@ -509,18 +514,20 @@ public class FileServer extends NanoHTTPD {
     }
 
     private boolean isSecureRequest(IHTTPSession session) {
-        String proto = session.getHeaders().get("x-forwarded-proto");
-        if (proto != null && proto.toLowerCase(Locale.ROOT).startsWith("https")) {
+        String proto = firstHeaderValue(session, "x-forwarded-proto");
+        if (proto.toLowerCase(Locale.ROOT).startsWith("https")) {
             return true;
         }
-        String host = session.getHeaders().get("host");
-        if (host == null) return false;
-        String lower = host.toLowerCase(Locale.ROOT);
-        return lower.endsWith(".trycloudflare.com")
-                || lower.endsWith(".ngrok-free.app")
-                || lower.endsWith(".ngrok-free.dev")
-                || lower.endsWith(".ngrok.app")
-                || lower.endsWith(".ngrok.io");
+        String origin = session.getHeaders().get("origin");
+        if (origin != null && origin.toLowerCase(Locale.ROOT).startsWith("https://")) {
+            return true;
+        }
+        String fwdHost = normalizeHost(firstHeaderValue(session, "x-forwarded-host"));
+        if (isTunnelHostname(fwdHost)) {
+            return true;
+        }
+        String host = normalizeHost(session.getHeaders().get("host"));
+        return isTunnelHostname(host);
     }
 
     private boolean passesOriginCheck(IHTTPSession session) {
@@ -529,26 +536,79 @@ public class FileServer extends NanoHTTPD {
             return true;
         }
         String origin = session.getHeaders().get("origin");
-        if (origin == null || origin.isEmpty()) {
+        if (origin == null || origin.trim().isEmpty()) {
             return true;
         }
-        String host = session.getHeaders().get("x-forwarded-host");
-        if (host == null || host.isEmpty()) {
-            host = session.getHeaders().get("host");
-        }
-        if (host == null || host.isEmpty()) {
+        String originHost = normalizeHost(origin);
+        if (originHost.isEmpty()) {
             return false;
         }
-        String originNoScheme = origin.replaceFirst("^https?://", "").toLowerCase(Locale.ROOT);
-        int slash = originNoScheme.indexOf('/');
-        if (slash >= 0) originNoScheme = originNoScheme.substring(0, slash);
-        return originNoScheme.equals(host.toLowerCase(Locale.ROOT));
+
+        String fwdHost = normalizeHost(firstHeaderValue(session, "x-forwarded-host"));
+        if (!fwdHost.isEmpty() && originHost.equals(fwdHost)) {
+            return true;
+        }
+
+        String host = normalizeHost(session.getHeaders().get("host"));
+        if (!host.isEmpty() && originHost.equals(host)) {
+            return true;
+        }
+
+        String tunnelHost = this.publicTunnelHost;
+        if (!tunnelHost.isEmpty() && originHost.equals(tunnelHost)) {
+            return true;
+        }
+
+        // Standard browser signal guaranteeing request originated from this exact site
+        String fetchSite = session.getHeaders().get("sec-fetch-site");
+        if ("same-origin".equalsIgnoreCase(fetchSite)) {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static boolean isTunnelHostname(String host) {
+        if (host == null || host.isEmpty()) return false;
+        return host.endsWith(".trycloudflare.com")
+                || host.endsWith(".ngrok-free.app")
+                || host.endsWith(".ngrok-free.dev")
+                || host.endsWith(".ngrok.app")
+                || host.endsWith(".ngrok.io");
+    }
+
+    private static String firstHeaderValue(IHTTPSession session, String headerName) {
+        String val = session.getHeaders().get(headerName);
+        if (val == null || val.trim().isEmpty()) return "";
+        int comma = val.indexOf(',');
+        return (comma >= 0 ? val.substring(0, comma) : val).trim();
+    }
+
+    private static String normalizeHost(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().toLowerCase(Locale.ROOT);
+        if (s.isEmpty() || "null".equals(s)) return "";
+        s = s.replaceFirst("^https?://", "");
+        int slash = s.indexOf('/');
+        if (slash >= 0) s = s.substring(0, slash);
+        int query = s.indexOf('?');
+        if (query >= 0) s = s.substring(0, query);
+        if (s.endsWith(":443")) {
+            s = s.substring(0, s.length() - 4);
+        } else if (s.endsWith(":80")) {
+            s = s.substring(0, s.length() - 3);
+        }
+        return s.trim();
     }
 
     private String getClientIp(IHTTPSession session) {
-        String cfIp = session.getHeaders().get("cf-connecting-ip");
-        if (cfIp != null && !cfIp.trim().isEmpty()) {
-            return cfIp.trim();
+        String cfIp = firstHeaderValue(session, "cf-connecting-ip");
+        if (!cfIp.isEmpty()) {
+            return cfIp;
+        }
+        String xff = firstHeaderValue(session, "x-forwarded-for");
+        if (!xff.isEmpty()) {
+            return xff;
         }
         String ip = session.getRemoteIpAddress();
         return ip == null ? "unknown" : ip;

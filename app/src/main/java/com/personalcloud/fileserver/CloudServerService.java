@@ -183,6 +183,9 @@ public class CloudServerService extends Service
 
     @Override
     public void onTunnelUrlReady(String url) {
+        if (fileServer != null) {
+            fileServer.setPublicTunnelUrl(url);
+        }
         appendDiag("Tunnel ready: " + url);
         updateState(ServerState.ONLINE, url, "Serving /storage/emulated/0 securely");
         telegramBot.sendTunnelAlert(url);
@@ -190,6 +193,9 @@ public class CloudServerService extends Service
 
     @Override
     public void onTunnelError(String error) {
+        if (fileServer != null) {
+            fileServer.setPublicTunnelUrl("");
+        }
         appendDiag("Tunnel error: " + error);
         if (fileServer != null && fileServer.isAlive()) {
             updateState(ServerState.STARTING, null, "Tunnel error: " + error);
@@ -207,6 +213,9 @@ public class CloudServerService extends Service
 
     @Override
     public void onTunnelStopped(int exitCode, String lastLine) {
+        if (fileServer != null) {
+            fileServer.setPublicTunnelUrl("");
+        }
         String detail = "Tunnel stopped (code " + exitCode + "): " + lastLine;
         appendDiag(detail);
         if (fileServer != null && fileServer.isAlive()) {
