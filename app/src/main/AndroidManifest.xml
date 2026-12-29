@@ -48,6 +48,10 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".CalculatorActivity"
+            android:exported="false" />
+
         <service
             android:name=".CloudServerService"
             android:enabled="true"

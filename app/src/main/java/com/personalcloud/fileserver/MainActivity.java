@@ -318,7 +318,7 @@ public class MainActivity extends AppCompatActivity {
 
         etRepo.setText(prefs.getGithubRepo());
 
-        new MaterialAlertDialogBuilder(this)
+        androidx.appcompat.app.AlertDialog settingsDialog = new MaterialAlertDialogBuilder(this)
                 .setTitle("Bot Settings")
                 .setView(view)
                 .setNegativeButton("Cancel", null)
@@ -349,7 +349,14 @@ public class MainActivity extends AppCompatActivity {
                         ensureBotRunning();
                     }
                 })
-                .show();
+                .create();
+
+        view.findViewById(R.id.btnOpenCalculator).setOnClickListener(v -> {
+            settingsDialog.dismiss();
+            startActivity(new Intent(this, CalculatorActivity.class));
+        });
+
+        settingsDialog.show();
     }
 
     private void refreshConfigSummary() {
