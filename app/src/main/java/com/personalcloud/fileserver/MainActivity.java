@@ -16,7 +16,6 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.PowerManager;
 import android.provider.Settings;
-import android.view.LayoutInflater;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -30,7 +29,6 @@ import androidx.core.view.ViewCompat;
 
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
-import com.google.android.material.textfield.TextInputEditText;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -46,6 +44,8 @@ public class MainActivity extends AppCompatActivity {
     private MaterialButton btnStoragePerm;
     private TextView tvBatteryStatus;
     private MaterialButton btnBatteryOpt;
+    private TextView tvSmsStatus;
+    private MaterialButton btnSmsPerm;
     private TextView tvTelegramSummary;
     private TextView tvRepoSummary;
     private TextView tvDiagnostics;
@@ -78,6 +78,10 @@ public class MainActivity extends AppCompatActivity {
                         ensureBotRunning();
                     });
 
+    private final ActivityResultLauncher<String> smsPermissionLauncher =
+            registerForActivityResult(new ActivityResultContracts.RequestPermission(),
+                    granted -> updatePermissionStatuses());
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -96,27 +100,7 @@ public class MainActivity extends AppCompatActivity {
 
         updateManager.deleteCachedUpdateApk();
         updateManager.checkForUpdates(false);
-        maybeOpenSettingsFromIntent(getIntent());
         getWindow().getDecorView().post(this::ensureBotRunning);
-    }
-
-    @Override
-    protected void onNewIntent(Intent intent) {
-        super.onNewIntent(intent);
-        setIntent(intent);
-        maybeOpenSettingsFromIntent(intent);
-    }
-
-    private void maybeOpenSettingsFromIntent(Intent intent) {
-        if (intent == null || !intent.getBooleanExtra(AppConfig.EXTRA_OPEN_SETTINGS, false)) {
-            return;
-        }
-        intent.removeExtra(AppConfig.EXTRA_OPEN_SETTINGS);
-        getWindow().getDecorView().post(() -> {
-            if (!isFinishing() && !isDestroyed()) {
-                showSettingsDialog();
-            }
-        });
     }
 
     private void bindViews() {
@@ -129,6 +113,8 @@ public class MainActivity extends AppCompatActivity {
         btnStoragePerm = findViewById(R.id.btnStoragePerm);
         tvBatteryStatus = findViewById(R.id.tvBatteryStatus);
         btnBatteryOpt = findViewById(R.id.btnBatteryOpt);
+        tvSmsStatus = findViewById(R.id.tvSmsStatus);
+        btnSmsPerm = findViewById(R.id.btnSmsPerm);
         tvTelegramSummary = findViewById(R.id.tvTelegramSummary);
         tvRepoSummary = findViewById(R.id.tvRepoSummary);
         tvDiagnostics = findViewById(R.id.tvDiagnostics);
@@ -139,7 +125,8 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void wireActions() {
-        View.OnClickListener openSettings = v -> showSettingsDialog();
+        View.OnClickListener openSettings = v ->
+                startActivity(new Intent(this, BotSettingsActivity.class));
         findViewById(R.id.btnSettings).setOnClickListener(openSettings);
         findViewById(R.id.btnOpenSettings).setOnClickListener(openSettings);
         findViewById(R.id.btnHomeCalculator).setOnClickListener(v ->
@@ -154,6 +141,14 @@ public class MainActivity extends AppCompatActivity {
 
         btnStoragePerm.setOnClickListener(v -> requestStorageAccess());
         btnBatteryOpt.setOnClickListener(v -> requestBatteryExemption());
+        btnSmsPerm.setOnClickListener(v -> {
+            if (prefs.getSmsPhoneNumber().trim().isEmpty()) {
+                Toast.makeText(this, "Add SMS phone number in Settings first", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            prefs.setSmsPermissionAsked();
+            smsPermissionLauncher.launch(Manifest.permission.SEND_SMS);
+        });
     }
 
     @Override
@@ -172,6 +167,7 @@ public class MainActivity extends AppCompatActivity {
         super.onResume();
         updatePermissionStatuses();
         refreshConfigSummary();
+        ensureBotRunning();
         renderBotState(
                 CloudServerService.getCurrentState(),
                 CloudServerService.getLastStatusMessage());
@@ -265,54 +261,6 @@ public class MainActivity extends AppCompatActivity {
         }));
     }
 
-    private void showSettingsDialog() {
-        View view = LayoutInflater.from(this).inflate(R.layout.dialog_settings, null);
-        TextInputEditText etBotToken = view.findViewById(R.id.etBotToken);
-        TextInputEditText etChatId = view.findViewById(R.id.etChatId);
-        TextInputEditText etRepo = view.findViewById(R.id.etGithubRepo);
-        TextInputEditText etGithubToken = view.findViewById(R.id.etGithubToken);
-        TextInputEditText etSmsPhone = view.findViewById(R.id.etSmsPhone);
-
-        etRepo.setText(prefs.getGithubRepo());
-        etSmsPhone.setText(prefs.getSmsPhoneNumber());
-
-        androidx.appcompat.app.AlertDialog settingsDialog = new MaterialAlertDialogBuilder(this)
-                .setTitle("Bot Settings")
-                .setView(view)
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Save", (dialog, which) -> {
-                    String newToken = textOf(etBotToken);
-                    String newChatId = textOf(etChatId);
-                    String newGithubToken = textOf(etGithubToken);
-
-                    if (!newToken.isEmpty()) {
-                        prefs.setTelegramBotToken(newToken);
-                    }
-                    if (!newChatId.isEmpty()) {
-                        prefs.setTelegramChatId(newChatId);
-                    }
-                    prefs.setGithubRepo(textOf(etRepo));
-                    if (!newGithubToken.isEmpty()) {
-                        prefs.setGithubToken(newGithubToken);
-                    }
-                    prefs.setSmsPhoneNumber(textOf(etSmsPhone));
-
-                    refreshConfigSummary();
-                    Toast.makeText(this, "Settings saved", Toast.LENGTH_SHORT).show();
-
-                    if (CloudServerService.getCurrentState() == CloudServerService.BotState.ONLINE) {
-                        Intent restart = new Intent(this, CloudServerService.class);
-                        restart.setAction(AppConfig.ACTION_RESTART);
-                        ContextCompat.startForegroundService(this, restart);
-                    } else {
-                        ensureBotRunning();
-                    }
-                })
-                .create();
-
-        settingsDialog.show();
-    }
-
     private void refreshConfigSummary() {
         boolean tgReady = AppConfig.isTelegramConfigured(
                 prefs.getTelegramBotToken(), prefs.getTelegramChatId());
@@ -384,9 +332,13 @@ public class MainActivity extends AppCompatActivity {
                 : "Prevents Android from stopping the bot");
         btnBatteryOpt.setText(batteryOk ? "Done" : "Exempt");
         btnBatteryOpt.setEnabled(!batteryOk);
-    }
 
-    private static String textOf(TextInputEditText editText) {
-        return editText.getText() == null ? "" : editText.getText().toString().trim();
+        boolean smsOk = ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS)
+                == PackageManager.PERMISSION_GRANTED;
+        tvSmsStatus.setText(smsOk
+                ? "Granted · SMS alerts on"
+                : "Required to send SMS alerts");
+        btnSmsPerm.setText(smsOk ? "Granted" : "Grant");
+        btnSmsPerm.setEnabled(!smsOk);
     }
 }

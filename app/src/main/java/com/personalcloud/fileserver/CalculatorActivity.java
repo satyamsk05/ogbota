@@ -282,7 +282,6 @@ public class CalculatorActivity extends AppCompatActivity {
             justEvaluated = false;
             tvResult.setText("");
             Intent intent = new Intent(this, MainActivity.class);
-            intent.putExtra(AppConfig.EXTRA_OPEN_SETTINGS, true);
             intent.setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
             startActivity(intent);
             finish();
@@ -332,8 +331,7 @@ public class CalculatorActivity extends AppCompatActivity {
             requestBatteryExemption();
             return;
         }
-        if (!botPrefs.getSmsPhoneNumber().trim().isEmpty()
-                && ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS)
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS)
                 != PackageManager.PERMISSION_GRANTED
                 && !botPrefs.hasAskedSmsPermission()) {
             botPrefs.setSmsPermissionAsked();

@@ -45,6 +45,10 @@
             android:launchMode="singleTop" />
 
         <activity
+            android:name=".BotSettingsActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".CalculatorActivity"
             android:exported="true"
             android:launchMode="singleTop">
