@@ -12,6 +12,10 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -19,15 +23,23 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
+import androidx.drawerlayout.widget.DrawerLayout;
 
+import com.google.android.material.card.MaterialCardView;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import org.json.JSONArray;
+import org.json.JSONObject;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.text.DecimalFormat;
+import java.text.DecimalFormatSymbols;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 
 public class CalculatorActivity extends AppCompatActivity {
 
@@ -41,6 +53,9 @@ public class CalculatorActivity extends AppCompatActivity {
     private TextView tvExpression;
     private TextView tvResult;
     private PrefsManager botPrefs;
+    private DrawerLayout drawerLayout;
+    private LinearLayout historyListContainer;
+    private TextView tvHistoryEmpty;
 
     private String expression = "";
     private boolean justEvaluated = false;
@@ -69,14 +84,19 @@ public class CalculatorActivity extends AppCompatActivity {
         botPrefs = new PrefsManager(this);
         tvExpression = findViewById(R.id.tvCalcExpression);
         tvResult = findViewById(R.id.tvCalcResult);
+        drawerLayout = findViewById(R.id.drawerLayout);
+        historyListContainer = findViewById(R.id.historyListContainer);
+        tvHistoryEmpty = findViewById(R.id.tvHistoryEmpty);
 
         if (savedInstanceState != null) {
             expression = savedInstanceState.getString(STATE_EXPR, "");
             justEvaluated = savedInstanceState.getBoolean(STATE_JUST_EVAL, false);
         }
 
-        findViewById(R.id.btnCalcBack).setOnClickListener(v -> finish());
-        findViewById(R.id.btnCalcHistory).setOnClickListener(v -> showHistoryDialog());
+        findViewById(R.id.btnCalcHistory).setOnClickListener(v -> openHistoryPanel());
+        findViewById(R.id.btnHistoryBack).setOnClickListener(v ->
+                drawerLayout.closeDrawer(Gravity.START));
+        findViewById(R.id.btnClearHistory).setOnClickListener(v -> clearHistory());
 
         int[] digitIds = {
                 R.id.btnCalc0, R.id.btnCalc1, R.id.btnCalc2, R.id.btnCalc3, R.id.btnCalc4,
@@ -108,6 +128,15 @@ public class CalculatorActivity extends AppCompatActivity {
         if (launchPromptInFlight) {
             launchPromptInFlight = false;
             getWindow().getDecorView().post(this::promptNextMissingPermission);
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (drawerLayout != null && drawerLayout.isDrawerOpen(Gravity.START)) {
+            drawerLayout.closeDrawer(Gravity.START);
+        } else {
+            super.onBackPressed();
         }
     }
 
@@ -368,15 +397,44 @@ public class CalculatorActivity extends AppCompatActivity {
         }
     }
 
-    private List<String> loadHistoryEntries() {
-        List<String> list = new ArrayList<>();
+    private static final class HistoryEntry {
+        final String expr;
+        final String result;
+        final long timestamp;
+
+        HistoryEntry(String expr, String result, long timestamp) {
+            this.expr = expr;
+            this.result = result;
+            this.timestamp = timestamp;
+        }
+    }
+
+    private List<HistoryEntry> loadHistoryEntries() {
+        List<HistoryEntry> list = new ArrayList<>();
         String raw = historyPrefs.getString(KEY_HISTORY_JSON, "[]");
         try {
             JSONArray arr = new JSONArray(raw);
             for (int i = 0; i < arr.length(); i++) {
-                String item = arr.optString(i, "").trim();
-                if (!item.isEmpty()) {
-                    list.add(item);
+                Object item = arr.opt(i);
+                if (item instanceof JSONObject) {
+                    JSONObject obj = (JSONObject) item;
+                    String expr = obj.optString("e", "").trim();
+                    String result = obj.optString("r", "").trim();
+                    long ts = obj.optLong("t", 0L);
+                    if (!expr.isEmpty() && !result.isEmpty()) {
+                        list.add(new HistoryEntry(expr, result, ts));
+                    }
+                } else if (item != null) {
+                    // Legacy format: plain "expr = result" strings, no date.
+                    String text = item.toString().trim();
+                    int eqIdx = text.lastIndexOf(" = ");
+                    if (eqIdx > 0 && eqIdx + 3 < text.length()) {
+                        String expr = text.substring(0, eqIdx).trim();
+                        String result = text.substring(eqIdx + 3).trim();
+                        if (!expr.isEmpty() && !result.isEmpty()) {
+                            list.add(new HistoryEntry(expr, result, 0L));
+                        }
+                    }
                 }
             }
         } catch (Exception ignored) {}
@@ -384,50 +442,119 @@ public class CalculatorActivity extends AppCompatActivity {
     }
 
     private void saveHistoryEntry(String expr, String result) {
-        String entry = expr + " = " + result;
-        List<String> list = loadHistoryEntries();
-        if (!list.isEmpty() && entry.equals(list.get(0))) {
+        List<HistoryEntry> list = loadHistoryEntries();
+        if (!list.isEmpty()
+                && expr.equals(list.get(0).expr)
+                && result.equals(list.get(0).result)) {
             return;
         }
-        list.add(0, entry);
+        list.add(0, new HistoryEntry(expr, result, System.currentTimeMillis()));
         while (list.size() > MAX_HISTORY_ITEMS) {
             list.remove(list.size() - 1);
         }
         JSONArray arr = new JSONArray();
-        for (String s : list) {
-            arr.put(s);
+        for (HistoryEntry entry : list) {
+            JSONObject obj = new JSONObject();
+            try {
+                obj.put("e", entry.expr);
+                obj.put("r", entry.result);
+                obj.put("t", entry.timestamp);
+            } catch (Exception ignored) {}
+            arr.put(obj);
         }
         historyPrefs.edit().putString(KEY_HISTORY_JSON, arr.toString()).apply();
     }
 
-    private void showHistoryDialog() {
-        List<String> entries = loadHistoryEntries();
-        if (entries.isEmpty()) {
-            new MaterialAlertDialogBuilder(this)
-                    .setTitle("History")
-                    .setMessage("No calculations yet.")
-                    .setPositiveButton("OK", null)
-                    .show();
-            return;
+    private void openHistoryPanel() {
+        refreshHistoryPanel();
+        drawerLayout.openDrawer(Gravity.START);
+    }
+
+    private void clearHistory() {
+        historyPrefs.edit().remove(KEY_HISTORY_JSON).apply();
+        refreshHistoryPanel();
+        Toast.makeText(this, "History cleared", Toast.LENGTH_SHORT).show();
+    }
+
+    private void refreshHistoryPanel() {
+        historyListContainer.removeAllViews();
+        List<HistoryEntry> entries = loadHistoryEntries();
+        tvHistoryEmpty.setVisibility(entries.isEmpty() ? View.VISIBLE : View.GONE);
+        SimpleDateFormat dateFormat = new SimpleDateFormat("dd/MM/yy", Locale.getDefault());
+
+        for (HistoryEntry entry : entries) {
+            MaterialCardView card = new MaterialCardView(this);
+            LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            cardParams.bottomMargin = dpToPx(12);
+            card.setLayoutParams(cardParams);
+            card.setRadius(dpToPx(24));
+            card.setCardElevation(0f);
+            card.setStrokeWidth(0);
+            card.setCardBackgroundColor(ContextCompat.getColor(this, R.color.surface_card));
+
+            LinearLayout inner = new LinearLayout(this);
+            inner.setOrientation(LinearLayout.VERTICAL);
+            int pad = dpToPx(16);
+            inner.setPadding(pad, pad, pad, pad);
+
+            TextView tvExpr = new TextView(this);
+            tvExpr.setText(entry.expr);
+            tvExpr.setTextColor(ContextCompat.getColor(this, R.color.text_secondary));
+            tvExpr.setTextSize(14f);
+            tvExpr.setMaxLines(2);
+            tvExpr.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            inner.addView(tvExpr);
+
+            TextView tvValue = new TextView(this);
+            tvValue.setText(formatGrouped(entry.result));
+            tvValue.setTextColor(ContextCompat.getColor(this, R.color.text_primary));
+            tvValue.setTextSize(24f);
+            tvValue.setTypeface(tvValue.getTypeface(), android.graphics.Typeface.BOLD);
+            LinearLayout.LayoutParams valueParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            valueParams.topMargin = dpToPx(4);
+            tvValue.setLayoutParams(valueParams);
+            inner.addView(tvValue);
+
+            if (entry.timestamp > 0L) {
+                TextView tvDate = new TextView(this);
+                tvDate.setText(dateFormat.format(new Date(entry.timestamp)));
+                tvDate.setTextColor(ContextCompat.getColor(this, R.color.text_muted));
+                tvDate.setTextSize(12f);
+                LinearLayout.LayoutParams dateParams = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+                dateParams.topMargin = dpToPx(4);
+                tvDate.setLayoutParams(dateParams);
+                inner.addView(tvDate);
+            }
+
+            card.addView(inner);
+            card.setOnClickListener(v -> {
+                expression = entry.result;
+                justEvaluated = true;
+                updateDisplay(true);
+                drawerLayout.closeDrawer(Gravity.START);
+            });
+            historyListContainer.addView(card);
         }
-        String[] items = entries.toArray(new String[0]);
-        new MaterialAlertDialogBuilder(this)
-                .setTitle("History")
-                .setItems(items, (dialog, which) -> {
-                    String selected = items[which];
-                    int eqIdx = selected.lastIndexOf(" = ");
-                    if (eqIdx >= 0 && eqIdx + 3 < selected.length()) {
-                        expression = selected.substring(eqIdx + 3).trim();
-                        justEvaluated = true;
-                        updateDisplay(true);
-                    }
-                })
-                .setNeutralButton("Clear", (dialog, which) -> {
-                    historyPrefs.edit().remove(KEY_HISTORY_JSON).apply();
-                    Toast.makeText(this, "History cleared", Toast.LENGTH_SHORT).show();
-                })
-                .setPositiveButton("Close", null)
-                .show();
+    }
+
+    private int dpToPx(int dp) {
+        return Math.round(dp * getResources().getDisplayMetrics().density);
+    }
+
+    private static String formatGrouped(String raw) {
+        try {
+            DecimalFormatSymbols symbols = new DecimalFormatSymbols(Locale.US);
+            DecimalFormat format = new DecimalFormat("#,##0.###", symbols);
+            return format.format(new BigDecimal(raw.replace("−", "-")));
+        } catch (Exception ignored) {
+            return raw;
+        }
     }
 
     private void updateDisplay(boolean hidePreview) {
