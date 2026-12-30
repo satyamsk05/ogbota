@@ -51,10 +51,6 @@ public class MainActivity extends AppCompatActivity {
     private TextView tvDiagnostics;
 
     private boolean stateReceiverRegistered = false;
-    private boolean askedStorageOnLaunch = false;
-    private boolean askedBatteryOnLaunch = false;
-    private boolean askedNotifOnLaunch = false;
-    private boolean launchPromptInFlight = false;
 
     private final BroadcastReceiver stateReceiver = new BroadcastReceiver() {
         @Override
@@ -78,15 +74,7 @@ public class MainActivity extends AppCompatActivity {
     private final ActivityResultLauncher<String[]> legacyPermissionsLauncher =
             registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(),
                     result -> {
-                        launchPromptInFlight = false;
                         updatePermissionStatuses();
-                        promptNextMissingPermissionOnLaunch();
-                    });
-
-    private final ActivityResultLauncher<String> notificationPermissionLauncher =
-            registerForActivityResult(new ActivityResultContracts.RequestPermission(),
-                    granted -> {
-                        launchPromptInFlight = false;
                         ensureBotRunning();
                     });
 
@@ -94,12 +82,6 @@ public class MainActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
-
-        if (savedInstanceState != null) {
-            askedStorageOnLaunch = savedInstanceState.getBoolean("asked_storage", false);
-            askedBatteryOnLaunch = savedInstanceState.getBoolean("asked_battery", false);
-            askedNotifOnLaunch = savedInstanceState.getBoolean("asked_notif", false);
-        }
 
         prefs = new PrefsManager(this);
         updateManager = new UpdateManager(this);
@@ -112,9 +94,10 @@ public class MainActivity extends AppCompatActivity {
                 CloudServerService.getCurrentState(),
                 CloudServerService.getLastStatusMessage());
 
+        updateManager.deleteCachedUpdateApk();
         updateManager.checkForUpdates(false);
         maybeOpenSettingsFromIntent(getIntent());
-        getWindow().getDecorView().post(this::promptNextMissingPermissionOnLaunch);
+        getWindow().getDecorView().post(this::ensureBotRunning);
     }
 
     @Override
@@ -134,14 +117,6 @@ public class MainActivity extends AppCompatActivity {
                 showSettingsDialog();
             }
         });
-    }
-
-    @Override
-    protected void onSaveInstanceState(Bundle outState) {
-        outState.putBoolean("asked_storage", askedStorageOnLaunch);
-        outState.putBoolean("asked_battery", askedBatteryOnLaunch);
-        outState.putBoolean("asked_notif", askedNotifOnLaunch);
-        super.onSaveInstanceState(outState);
     }
 
     private void bindViews() {
@@ -206,47 +181,6 @@ public class MainActivity extends AppCompatActivity {
         if (updateManager != null) {
             updateManager.resumePendingUpdateIfAllowed();
         }
-        if (launchPromptInFlight) {
-            launchPromptInFlight = false;
-            getWindow().getDecorView().post(this::promptNextMissingPermissionOnLaunch);
-        }
-    }
-
-    private void promptNextMissingPermissionOnLaunch() {
-        if (isFinishing() || isDestroyed() || launchPromptInFlight) {
-            return;
-        }
-        if (!hasAllFilesAccess() && !askedStorageOnLaunch) {
-            askedStorageOnLaunch = true;
-            launchPromptInFlight = true;
-            new MaterialAlertDialogBuilder(this)
-                    .setTitle("Allow Storage Access")
-                    .setMessage("Grant \"All files access\" so PocketCloud can send your photos, videos, and audio on Telegram.")
-                    .setCancelable(false)
-                    .setNegativeButton("Later", (d, w) -> {
-                        launchPromptInFlight = false;
-                        promptNextMissingPermissionOnLaunch();
-                    })
-                    .setPositiveButton("Allow", (d, w) -> requestStorageAccess())
-                    .show();
-            return;
-        }
-        if (!isBatteryOptimizationExempt() && !askedBatteryOnLaunch) {
-            askedBatteryOnLaunch = true;
-            launchPromptInFlight = true;
-            requestBatteryExemption();
-            return;
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED
-                && !askedNotifOnLaunch) {
-            askedNotifOnLaunch = true;
-            launchPromptInFlight = true;
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
-            return;
-        }
-        ensureBotRunning();
     }
 
     private void ensureBotRunning() {

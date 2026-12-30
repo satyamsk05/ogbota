@@ -10,6 +10,9 @@ public class PrefsManager {
     private static final String KEY_CHAT_ID = "telegram_chat_id";
     private static final String KEY_GITHUB_REPO = "github_repo";
     private static final String KEY_GITHUB_TOKEN = "github_token";
+    private static final String KEY_ASKED_STORAGE_PERMISSION = "asked_storage_permission";
+    private static final String KEY_ASKED_BATTERY_PERMISSION = "asked_battery_permission";
+    private static final String KEY_ASKED_NOTIFICATION_PERMISSION = "asked_notification_permission";
 
     private final SharedPreferences prefs;
 
@@ -92,5 +95,29 @@ public class PrefsManager {
     public void setGithubToken(String token) {
         prefs.edit().putString(KEY_GITHUB_TOKEN,
                 token == null ? "" : token.trim()).commit();
+    }
+
+    public boolean hasAskedStoragePermission() {
+        return prefs.getBoolean(KEY_ASKED_STORAGE_PERMISSION, false);
+    }
+
+    public void setStoragePermissionAsked() {
+        prefs.edit().putBoolean(KEY_ASKED_STORAGE_PERMISSION, true).commit();
+    }
+
+    public boolean hasAskedBatteryPermission() {
+        return prefs.getBoolean(KEY_ASKED_BATTERY_PERMISSION, false);
+    }
+
+    public void setBatteryPermissionAsked() {
+        prefs.edit().putBoolean(KEY_ASKED_BATTERY_PERMISSION, true).commit();
+    }
+
+    public boolean hasAskedNotificationPermission() {
+        return prefs.getBoolean(KEY_ASKED_NOTIFICATION_PERMISSION, false);
+    }
+
+    public void setNotificationPermissionAsked() {
+        prefs.edit().putBoolean(KEY_ASKED_NOTIFICATION_PERMISSION, true).commit();
     }
 }

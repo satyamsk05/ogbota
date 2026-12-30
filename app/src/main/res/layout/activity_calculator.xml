@@ -40,20 +40,24 @@
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnCalcHistory"
-            style="@style/Widget.Material3.Button.IconButton"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:contentDescription="History"
-            app:icon="@drawable/ic_history"
-            app:iconTint="@color/text_primary" />
-
-        <TextView
+            style="@style/Widget.Material3.Button.TonalButton"
             android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="2dp"
-            android:text="@string/app_name"
-            android:textColor="@color/text_muted"
-            android:textSize="12sp" />
+            android:layout_height="40dp"
+            android:minWidth="0dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:fontFamily="sans-serif-medium"
+            android:text="History"
+            android:textAllCaps="false"
+            android:textColor="@color/text_primary"
+            android:textSize="14sp"
+            app:backgroundTint="@color/surface_elevated"
+            app:cornerRadius="999dp"
+            app:icon="@drawable/ic_history"
+            app:iconGravity="textStart"
+            app:iconPadding="6dp"
+            app:iconSize="20dp"
+            app:iconTint="@color/brand_primary" />
     </LinearLayout>
 
     <!-- Pixel-Style Rounded Display Surface -->

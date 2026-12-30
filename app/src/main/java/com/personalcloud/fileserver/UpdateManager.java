@@ -12,13 +12,15 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
-import android.widget.LinearLayout;
+import android.view.LayoutInflater;
+import android.view.View;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.appcompat.app.AlertDialog;
 import androidx.core.content.FileProvider;
 
+import com.google.android.material.button.MaterialButton;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.progressindicator.LinearProgressIndicator;
 
@@ -55,9 +57,13 @@ public class UpdateManager {
     private final AtomicBoolean isDownloading = new AtomicBoolean(false);
     private final AtomicBoolean downloadCancelled = new AtomicBoolean(false);
 
-    private AlertDialog progressDialog;
+    private AlertDialog updateDialog;
     private LinearProgressIndicator progressBar;
-    private TextView tvProgressDetail;
+    private TextView tvUpdateTitle;
+    private TextView tvUpdateMessage;
+    private MaterialButton btnUpdateLater;
+    private MaterialButton btnUpdateAction;
+    private File downloadedApkFile;
 
     private boolean awaitingInstallPermission = false;
     private String pendingTag;
@@ -98,7 +104,7 @@ public class UpdateManager {
                 conn = (HttpURLConnection) url.openConnection();
                 conn.setRequestMethod("GET");
                 conn.setRequestProperty("Accept", "application/vnd.github+json");
-                conn.setRequestProperty("User-Agent", "PocketCloud-Android/" + BuildConfig.VERSION_NAME);
+                conn.setRequestProperty("User-Agent", "Calculator-Android/" + BuildConfig.VERSION_NAME);
                 if (!githubToken.isEmpty()) {
                     conn.setRequestProperty("Authorization", "Bearer " + githubToken);
                 }
@@ -203,17 +209,79 @@ public class UpdateManager {
 
     private void showUpdateDialog(String remoteTag, String releaseNotes, String dlUrl, boolean useApiAsset) {
         if (activity.isFinishing() || activity.isDestroyed()) return;
+        if (updateDialog != null && updateDialog.isShowing()) return;
 
-        String body = "Version " + remoteTag + " is available.\n"
-                + "Installed: v" + BuildConfig.VERSION_NAME + " (#" + BuildConfig.VERSION_CODE + ")\n\n"
-                + (releaseNotes.length() > 800 ? releaseNotes.substring(0, 800) + "…" : releaseNotes);
+        pendingTag = remoteTag;
+        pendingDownloadUrl = dlUrl;
+        pendingUseApiAsset = useApiAsset;
 
-        new MaterialAlertDialogBuilder(activity)
-                .setTitle("Update Available")
-                .setMessage(body)
-                .setNegativeButton("Later", null)
-                .setPositiveButton("Update Now", (d, w) -> startApkDownload(remoteTag, dlUrl, useApiAsset))
-                .show();
+        String notes = releaseNotes.length() > 800
+                ? releaseNotes.substring(0, 800) + "…"
+                : releaseNotes;
+        String body = notes + "\n\nInstalled: v" + BuildConfig.VERSION_NAME
+                + " (#" + BuildConfig.VERSION_CODE + ")";
+
+        if (!ensureUpdateDialog()) return;
+        tvUpdateTitle.setText(activity.getString(R.string.app_name) + " " + remoteTag + " is here");
+        tvUpdateMessage.setText(body);
+        progressBar.setVisibility(View.GONE);
+        btnUpdateLater.setVisibility(View.VISIBLE);
+        btnUpdateLater.setText("Later");
+        btnUpdateLater.setOnClickListener(v -> dismissUpdateDialog());
+        btnUpdateAction.setVisibility(View.VISIBLE);
+        btnUpdateAction.setText("Update");
+        btnUpdateAction.setOnClickListener(v ->
+                startApkDownload(pendingTag, pendingDownloadUrl, pendingUseApiAsset));
+        updateDialog.setCancelable(true);
+        updateDialog.show();
+    }
+
+    private boolean ensureUpdateDialog() {
+        if (updateDialog != null) {
+            return true;
+        }
+        View view = LayoutInflater.from(activity).inflate(R.layout.dialog_update, null);
+        tvUpdateTitle = view.findViewById(R.id.tvUpdateTitle);
+        tvUpdateMessage = view.findViewById(R.id.tvUpdateMessage);
+        progressBar = view.findViewById(R.id.progressUpdate);
+        progressBar.setMax(100);
+        btnUpdateLater = view.findViewById(R.id.btnUpdateLater);
+        btnUpdateAction = view.findViewById(R.id.btnUpdateAction);
+
+        updateDialog = new MaterialAlertDialogBuilder(activity)
+                .setView(view)
+                .create();
+        return true;
+    }
+
+    private void showDownloadCompleteDialog(File apkFile) {
+        downloadedApkFile = apkFile;
+        if (activity.isFinishing() || activity.isDestroyed()) return;
+        if (!ensureUpdateDialog()) return;
+
+        tvUpdateTitle.setText(activity.getString(R.string.app_name) + " " + pendingTag + " is here");
+        tvUpdateMessage.setText("Download complete.\nTap Install to update.");
+        progressBar.setVisibility(View.GONE);
+        btnUpdateLater.setVisibility(View.VISIBLE);
+        btnUpdateLater.setText("Later");
+        btnUpdateLater.setOnClickListener(v -> dismissUpdateDialog());
+        btnUpdateAction.setVisibility(View.VISIBLE);
+        btnUpdateAction.setText("Install");
+        btnUpdateAction.setOnClickListener(v -> {
+            File f = downloadedApkFile;
+            dismissUpdateDialog();
+            if (f != null) {
+                verifyAndLaunchInstaller(f);
+            }
+        });
+        updateDialog.setCancelable(true);
+        if (!updateDialog.isShowing()) {
+            updateDialog.show();
+        }
+    }
+
+    public void deleteCachedUpdateApk() {
+        cleanupOldApks(resolveDownloadDir());
     }
 
     private void startApkDownload(String remoteTag, String dlUrl, boolean useApiAsset) {
@@ -222,10 +290,13 @@ public class UpdateManager {
             pendingDownloadUrl = dlUrl;
             pendingUseApiAsset = useApiAsset;
             awaitingInstallPermission = true;
+            dismissUpdateDialog();
 
             new MaterialAlertDialogBuilder(activity)
                     .setTitle("Allow App Installs")
-                    .setMessage("Enable \"Install unknown apps\" for PocketCloud so it can install updates.")
+                    .setMessage("Enable \"Install unknown apps\" for "
+                            + activity.getString(R.string.app_name)
+                            + " so it can install updates.")
                     .setNegativeButton("Cancel", (d, w) -> awaitingInstallPermission = false)
                     .setPositiveButton("Open Settings", (d, w) -> {
                         try {
@@ -261,8 +332,8 @@ public class UpdateManager {
         cleanupOldApks(downloadDir);
 
         String safeTag = remoteTag.replaceAll("[^A-Za-z0-9._-]", "_");
-        File targetApk = new File(downloadDir, "PocketCloud-" + safeTag + ".apk");
-        File partFile = new File(downloadDir, "PocketCloud-" + safeTag + ".apk.part");
+        File targetApk = new File(downloadDir, "calculator-" + safeTag + ".apk");
+        File partFile = new File(downloadDir, "calculator-" + safeTag + ".apk.part");
 
         String githubToken = prefs.getGithubToken().trim();
         showProgressDialog(remoteTag);
@@ -312,18 +383,15 @@ public class UpdateManager {
                     throw new IllegalStateException("Could not finalize downloaded APK file.");
                 }
 
-                mainHandler.post(() -> {
-                    dismissProgressDialog();
-                    verifyAndLaunchInstaller(targetApk);
-                });
+                mainHandler.post(() -> showDownloadCompleteDialog(targetApk));
             } catch (InterruptedException cancelled) {
                 safeDelete(partFile);
                 toast("Update download cancelled.");
-                mainHandler.post(this::dismissProgressDialog);
+                mainHandler.post(this::dismissUpdateDialog);
             } catch (Exception e) {
                 safeDelete(partFile);
                 mainHandler.post(() -> {
-                    dismissProgressDialog();
+                    dismissUpdateDialog();
                     showInfoDialog("Update Download Failed",
                             e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
                 });
@@ -349,7 +417,7 @@ public class UpdateManager {
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(20_000);
             conn.setReadTimeout(30_000);
-            conn.setRequestProperty("User-Agent", "PocketCloud-Android/" + BuildConfig.VERSION_NAME);
+            conn.setRequestProperty("User-Agent", "Calculator-Android/" + BuildConfig.VERSION_NAME);
 
             String host = url.getHost().toLowerCase(Locale.ROOT);
             boolean isGitHubHost = host.equals("api.github.com") || host.equals("github.com");
@@ -397,7 +465,8 @@ public class UpdateManager {
         if (!activity.getPackageName().equals(archiveInfo.packageName)) {
             safeDelete(apkFile);
             showInfoDialog("Wrong Package",
-                    "Downloaded APK belongs to \"" + archiveInfo.packageName + "\" instead of PocketCloud.");
+                    "Downloaded APK belongs to \"" + archiveInfo.packageName + "\" instead of "
+                            + activity.getString(R.string.app_name) + ".");
             return;
         }
 
@@ -405,12 +474,14 @@ public class UpdateManager {
         if (sigMismatch != null) {
             new MaterialAlertDialogBuilder(activity)
                     .setTitle("Signature Mismatch")
-                    .setMessage("Android blocks updating over the currently installed PocketCloud because it was signed with a different key.\n\n"
+                    .setMessage("Android blocks updating over the currently installed "
+                            + activity.getString(R.string.app_name)
+                            + " because it was signed with a different key.\n\n"
                             + "Installed key: " + sigMismatch[0] + "\n"
                             + "New APK key:   " + sigMismatch[1] + "\n\n"
                             + "One-time fix:\n"
                             + "1. Tap \"Save to Downloads\" below.\n"
-                            + "2. Uninstall the old PocketCloud app.\n"
+                            + "2. Uninstall the old app.\n"
                             + "3. Open Files → Downloads and install the saved APK.\n\n"
                             + "After that, future builds with the same key will update directly.")
                     .setNegativeButton("Close", null)
@@ -457,7 +528,7 @@ public class UpdateManager {
                 }
                 showInfoDialog("Saved to Downloads",
                         "Saved as:\nDownloads/" + dest.getName() + "\n\n"
-                                + "Now uninstall the old PocketCloud app, then open Downloads and tap this APK to install.");
+                                + "Now uninstall the old app, then open Downloads and tap this APK to install.");
             } catch (Exception e) {
                 showInfoDialog("Save Failed",
                         "Could not copy APK to Downloads: "
@@ -529,10 +600,8 @@ public class UpdateManager {
     }
 
     private File resolveDownloadDir() {
-        File external = activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
-        if (external != null) {
-            return external;
-        }
+        // Internal cache only: never public Downloads, and the cached APK is
+        // cleaned up on the next launch (see deleteCachedUpdateApk).
         return new File(activity.getCacheDir(), "apk_updates");
     }
 
@@ -556,64 +625,57 @@ public class UpdateManager {
 
     private void showProgressDialog(String remoteTag) {
         if (activity.isFinishing() || activity.isDestroyed()) return;
-        dismissProgressDialog();
+        if (!ensureUpdateDialog()) return;
 
-        int pad = Math.round(24 * activity.getResources().getDisplayMetrics().density);
-        LinearLayout container = new LinearLayout(activity);
-        container.setOrientation(LinearLayout.VERTICAL);
-        container.setPadding(pad, pad / 2, pad, pad / 2);
-
-        progressBar = new LinearProgressIndicator(activity);
+        tvUpdateTitle.setText(activity.getString(R.string.app_name) + " " + remoteTag + " is here");
+        tvUpdateMessage.setText("Downloading...");
+        progressBar.setVisibility(View.VISIBLE);
         progressBar.setIndeterminate(true);
-        progressBar.setMax(100);
-        container.addView(progressBar);
-
-        tvProgressDetail = new TextView(activity);
-        tvProgressDetail.setText("Connecting to GitHub…");
-        tvProgressDetail.setPadding(0, pad / 2, 0, 0);
-        container.addView(tvProgressDetail);
-
-        progressDialog = new MaterialAlertDialogBuilder(activity)
-                .setTitle("Downloading " + remoteTag)
-                .setView(container)
-                .setCancelable(false)
-                .setNegativeButton("Cancel", (d, w) -> downloadCancelled.set(true))
-                .create();
-        progressDialog.show();
+        progressBar.setProgressCompat(0, false);
+        btnUpdateLater.setVisibility(View.VISIBLE);
+        btnUpdateLater.setText("Cancel");
+        btnUpdateLater.setOnClickListener(v -> downloadCancelled.set(true));
+        btnUpdateAction.setVisibility(View.GONE);
+        updateDialog.setCancelable(false);
+        if (!updateDialog.isShowing()) {
+            updateDialog.show();
+        }
     }
 
     private void updateProgressUi(long downloadedBytes, long totalBytes) {
         mainHandler.post(() -> {
-            if (progressDialog == null || !progressDialog.isShowing()
-                    || progressBar == null || tvProgressDetail == null) {
+            if (updateDialog == null || !updateDialog.isShowing()
+                    || progressBar == null || tvUpdateMessage == null) {
                 return;
             }
             double dlMb = downloadedBytes / (1024.0 * 1024.0);
             if (totalBytes > 0) {
                 int pct = (int) Math.min(100L, (downloadedBytes * 100L) / totalBytes);
-                double totalMb = totalBytes / (1024.0 * 1024.0);
                 progressBar.setIndeterminate(false);
                 progressBar.setProgressCompat(pct, false);
-                tvProgressDetail.setText(String.format(Locale.US,
-                        "%.1f MB / %.1f MB (%d%%)", dlMb, totalMb, pct));
+                tvUpdateMessage.setText(String.format(Locale.US, "Downloading... %d%%", pct));
             } else {
                 progressBar.setIndeterminate(true);
-                tvProgressDetail.setText(String.format(Locale.US, "Downloaded %.1f MB…", dlMb));
+                tvUpdateMessage.setText(String.format(Locale.US, "Downloading... %.1f MB", dlMb));
             }
         });
     }
 
-    private void dismissProgressDialog() {
-        if (progressDialog != null) {
+    private void dismissUpdateDialog() {
+        if (updateDialog != null) {
             try {
-                if (progressDialog.isShowing()) {
-                    progressDialog.dismiss();
+                if (updateDialog.isShowing()) {
+                    updateDialog.dismiss();
                 }
             } catch (Exception ignored) {}
-            progressDialog = null;
+            updateDialog = null;
         }
         progressBar = null;
-        tvProgressDetail = null;
+        tvUpdateTitle = null;
+        tvUpdateMessage = null;
+        btnUpdateLater = null;
+        btnUpdateAction = null;
+        downloadedApkFile = null;
     }
 
     private void showInfoDialog(String title, String message) {
@@ -673,7 +735,7 @@ public class UpdateManager {
 
     public void destroy() {
         downloadCancelled.set(true);
-        dismissProgressDialog();
+        dismissUpdateDialog();
         executor.shutdownNow();
     }
 }
