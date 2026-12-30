@@ -33,4 +33,6 @@
     <color name="warning_bg">#F9DEDC</color>
     <color name="warning_border">#F2B8B5</color>
     <color name="warning_text">#410E0B</color>
+
+    <color name="ic_launcher_background">#FFFFFF</color>
 </resources>
