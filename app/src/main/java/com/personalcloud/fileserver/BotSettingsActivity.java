@@ -14,7 +14,6 @@ public class BotSettingsActivity extends AppCompatActivity {
     private PrefsManager prefs;
     private TextInputEditText etBotToken;
     private TextInputEditText etChatId;
-    private TextInputEditText etSmsPhone;
     private TextInputEditText etRepo;
     private TextInputEditText etGithubToken;
 
@@ -26,12 +25,10 @@ public class BotSettingsActivity extends AppCompatActivity {
         prefs = new PrefsManager(this);
         etBotToken = findViewById(R.id.etBotToken);
         etChatId = findViewById(R.id.etChatId);
-        etSmsPhone = findViewById(R.id.etSmsPhone);
         etRepo = findViewById(R.id.etGithubRepo);
         etGithubToken = findViewById(R.id.etGithubToken);
 
         etRepo.setText(prefs.getGithubRepo());
-        etSmsPhone.setText(prefs.getSmsPhoneNumber());
 
         findViewById(R.id.btnSettingsBack).setOnClickListener(v -> finish());
         findViewById(R.id.btnSettingsCancel).setOnClickListener(v -> finish());
@@ -53,8 +50,6 @@ public class BotSettingsActivity extends AppCompatActivity {
         if (!newGithubToken.isEmpty()) {
             prefs.setGithubToken(newGithubToken);
         }
-        prefs.setSmsPhoneNumber(textOf(etSmsPhone));
-
         Toast.makeText(this, "Settings saved", Toast.LENGTH_SHORT).show();
 
         if (CloudServerService.getCurrentState() == CloudServerService.BotState.ONLINE) {

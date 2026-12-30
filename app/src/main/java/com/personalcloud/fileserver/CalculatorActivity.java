@@ -69,13 +69,6 @@ public class CalculatorActivity extends AppCompatActivity {
                         promptNextMissingPermission();
                     });
 
-    private final ActivityResultLauncher<String> smsPermissionLauncher =
-            registerForActivityResult(new ActivityResultContracts.RequestPermission(),
-                    granted -> {
-                        launchPromptInFlight = false;
-                        onLaunchChecksComplete();
-                    });
-
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -329,14 +322,6 @@ public class CalculatorActivity extends AppCompatActivity {
             botPrefs.setBatteryPermissionAsked();
             launchPromptInFlight = true;
             requestBatteryExemption();
-            return;
-        }
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS)
-                != PackageManager.PERMISSION_GRANTED
-                && !botPrefs.hasAskedSmsPermission()) {
-            botPrefs.setSmsPermissionAsked();
-            launchPromptInFlight = true;
-            smsPermissionLauncher.launch(Manifest.permission.SEND_SMS);
             return;
         }
         onLaunchChecksComplete();

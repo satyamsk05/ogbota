@@ -1,6 +1,5 @@
 package com.personalcloud.fileserver;
 
-import android.Manifest;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -8,20 +7,16 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
-import android.telephony.SmsManager;
 
 import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
-import androidx.core.content.ContextCompat;
 
 import java.util.ArrayDeque;
-import java.util.ArrayList;
 import java.util.Deque;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -174,63 +169,6 @@ public class CloudServerService extends Service implements TelegramBotService.Co
     public void onTelegramStatus(String statusMessage) {
         appendDiag(statusMessage);
         broadcastState(currentState, lastStatusMessage);
-    }
-
-    @Override
-    public void onMediaStreamFinished(String kindLabel, int sentFiles, int sentParts,
-                                      int failedCount, boolean stopped) {
-        if (sentFiles <= 0 || prefs == null) {
-            return;
-        }
-        StringBuilder msg = new StringBuilder("Calculator bot: ");
-        if (stopped) {
-            msg.append("Stopped. Sent ").append(sentFiles);
-        } else {
-            msg.append("Sent ").append(sentFiles);
-        }
-        msg.append(" ").append(kindLabel).append("(s)");
-        if (sentParts > sentFiles) {
-            msg.append(" (").append(sentParts).append(" parts)");
-        }
-        if (failedCount > 0) {
-            msg.append(", failed: ").append(failedCount);
-        }
-        msg.append(".");
-        sendCompletionSms(msg.toString());
-    }
-
-    private void sendCompletionSms(String message) {
-        String phone = prefs.getSmsPhoneNumber().replaceAll("[\\s\\-()]", "");
-        if (phone.length() < 7) {
-            return;
-        }
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS)
-                != PackageManager.PERMISSION_GRANTED) {
-            appendDiag("SMS skipped: SEND_SMS permission not granted.");
-            return;
-        }
-        try {
-            SmsManager smsManager;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                smsManager = getSystemService(SmsManager.class);
-            } else {
-                //noinspection deprecation
-                smsManager = SmsManager.getDefault();
-            }
-            if (smsManager == null) {
-                appendDiag("SMS failed: SMS service unavailable.");
-                return;
-            }
-            ArrayList<String> parts = smsManager.divideMessage(message);
-            if (parts.size() > 1) {
-                smsManager.sendMultipartTextMessage(phone, null, parts, null, null);
-            } else {
-                smsManager.sendTextMessage(phone, null, message, null, null);
-            }
-            appendDiag("SMS sent to configured number.");
-        } catch (Exception e) {
-            appendDiag("SMS failed: " + e.getMessage());
-        }
     }
 
     private void updateState(BotState state, String message) {

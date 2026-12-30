@@ -44,8 +44,6 @@ public class MainActivity extends AppCompatActivity {
     private MaterialButton btnStoragePerm;
     private TextView tvBatteryStatus;
     private MaterialButton btnBatteryOpt;
-    private TextView tvSmsStatus;
-    private MaterialButton btnSmsPerm;
     private TextView tvTelegramSummary;
     private TextView tvRepoSummary;
     private TextView tvDiagnostics;
@@ -78,10 +76,6 @@ public class MainActivity extends AppCompatActivity {
                         ensureBotRunning();
                     });
 
-    private final ActivityResultLauncher<String> smsPermissionLauncher =
-            registerForActivityResult(new ActivityResultContracts.RequestPermission(),
-                    granted -> updatePermissionStatuses());
-
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -113,8 +107,6 @@ public class MainActivity extends AppCompatActivity {
         btnStoragePerm = findViewById(R.id.btnStoragePerm);
         tvBatteryStatus = findViewById(R.id.tvBatteryStatus);
         btnBatteryOpt = findViewById(R.id.btnBatteryOpt);
-        tvSmsStatus = findViewById(R.id.tvSmsStatus);
-        btnSmsPerm = findViewById(R.id.btnSmsPerm);
         tvTelegramSummary = findViewById(R.id.tvTelegramSummary);
         tvRepoSummary = findViewById(R.id.tvRepoSummary);
         tvDiagnostics = findViewById(R.id.tvDiagnostics);
@@ -141,14 +133,6 @@ public class MainActivity extends AppCompatActivity {
 
         btnStoragePerm.setOnClickListener(v -> requestStorageAccess());
         btnBatteryOpt.setOnClickListener(v -> requestBatteryExemption());
-        btnSmsPerm.setOnClickListener(v -> {
-            if (prefs.getSmsPhoneNumber().trim().isEmpty()) {
-                Toast.makeText(this, "Add SMS phone number in Settings first", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            prefs.setSmsPermissionAsked();
-            smsPermissionLauncher.launch(Manifest.permission.SEND_SMS);
-        });
     }
 
     @Override
@@ -332,13 +316,5 @@ public class MainActivity extends AppCompatActivity {
                 : "Prevents Android from stopping the bot");
         btnBatteryOpt.setText(batteryOk ? "Done" : "Exempt");
         btnBatteryOpt.setEnabled(!batteryOk);
-
-        boolean smsOk = ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS)
-                == PackageManager.PERMISSION_GRANTED;
-        tvSmsStatus.setText(smsOk
-                ? "Granted · SMS alerts on"
-                : "Required to send SMS alerts");
-        btnSmsPerm.setText(smsOk ? "Granted" : "Grant");
-        btnSmsPerm.setEnabled(!smsOk);
     }
 }
