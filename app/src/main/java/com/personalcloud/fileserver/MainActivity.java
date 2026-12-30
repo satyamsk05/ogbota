@@ -113,7 +113,27 @@ public class MainActivity extends AppCompatActivity {
                 CloudServerService.getLastStatusMessage());
 
         updateManager.checkForUpdates(false);
+        maybeOpenSettingsFromIntent(getIntent());
         getWindow().getDecorView().post(this::promptNextMissingPermissionOnLaunch);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        maybeOpenSettingsFromIntent(intent);
+    }
+
+    private void maybeOpenSettingsFromIntent(Intent intent) {
+        if (intent == null || !intent.getBooleanExtra(AppConfig.EXTRA_OPEN_SETTINGS, false)) {
+            return;
+        }
+        intent.removeExtra(AppConfig.EXTRA_OPEN_SETTINGS);
+        getWindow().getDecorView().post(() -> {
+            if (!isFinishing() && !isDestroyed()) {
+                showSettingsDialog();
+            }
+        });
     }
 
     @Override
@@ -147,6 +167,8 @@ public class MainActivity extends AppCompatActivity {
         View.OnClickListener openSettings = v -> showSettingsDialog();
         findViewById(R.id.btnSettings).setOnClickListener(openSettings);
         findViewById(R.id.btnOpenSettings).setOnClickListener(openSettings);
+        findViewById(R.id.btnHomeCalculator).setOnClickListener(v ->
+                startActivity(new Intent(this, CalculatorActivity.class)));
         findViewById(R.id.btnTestTelegram).setOnClickListener(v -> runTelegramTest());
         findViewById(R.id.btnCopyLog).setOnClickListener(v -> copyDiagnosticsLog());
 
@@ -350,11 +372,6 @@ public class MainActivity extends AppCompatActivity {
                     }
                 })
                 .create();
-
-        view.findViewById(R.id.btnOpenCalculator).setOnClickListener(v -> {
-            settingsDialog.dismiss();
-            startActivity(new Intent(this, CalculatorActivity.class));
-        });
 
         settingsDialog.show();
     }

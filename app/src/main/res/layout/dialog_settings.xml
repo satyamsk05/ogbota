@@ -92,25 +92,5 @@
                 android:singleLine="true" />
         </com.google.android.material.textfield.TextInputLayout>
 
-        <View
-            android:layout_width="match_parent"
-            android:layout_height="1dp"
-            android:layout_marginTop="18dp"
-            android:layout_marginBottom="14dp"
-            android:background="@color/border_subtle" />
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnOpenCalculator"
-            style="@style/Widget.Material3.Button.TonalButton"
-            android:layout_width="match_parent"
-            android:layout_height="46dp"
-            android:fontFamily="sans-serif-medium"
-            android:text="Open Calculator"
-            android:textAllCaps="false"
-            app:cornerRadius="999dp"
-            app:icon="@drawable/ic_calculator"
-            app:iconGravity="textStart"
-            app:iconPadding="8dp" />
-
     </LinearLayout>
 </ScrollView>

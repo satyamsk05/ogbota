@@ -293,6 +293,21 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnHomeCalculator"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="match_parent"
+            android:layout_height="52dp"
+            android:layout_marginBottom="18dp"
+            android:fontFamily="sans-serif-medium"
+            android:text="Open Calculator"
+            android:textAllCaps="false"
+            android:textSize="15sp"
+            app:cornerRadius="999dp"
+            app:icon="@drawable/ic_calculator"
+            app:iconGravity="textStart"
+            app:iconPadding="8dp" />
+
         <!-- Section Label -->
         <TextView
             android:layout_width="wrap_content"

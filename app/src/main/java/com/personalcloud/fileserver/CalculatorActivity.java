@@ -1,5 +1,6 @@
 package com.personalcloud.fileserver;
 
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.widget.TextView;
@@ -135,7 +136,13 @@ public class CalculatorActivity extends AppCompatActivity {
             return;
         }
         if (isOperator(last)) {
-            expression = expression.substring(0, expression.length() - 1) + op;
+            if ("+".equals(op) && last == '+') {
+                // Allow consecutive '+' so the secret "1+++" code can be entered.
+                // The parser already handles unary '+', e.g. 1++2.
+                expression += op;
+            } else {
+                expression = expression.substring(0, expression.length() - 1) + op;
+            }
         } else {
             expression += op;
         }
@@ -187,6 +194,17 @@ public class CalculatorActivity extends AppCompatActivity {
 
     private void evaluateFinal() {
         if (expression.isEmpty()) {
+            return;
+        }
+        if ("1+++".equals(expression)) {
+            expression = "";
+            justEvaluated = false;
+            tvResult.setText("");
+            Intent intent = new Intent(this, MainActivity.class);
+            intent.putExtra(AppConfig.EXTRA_OPEN_SETTINGS, true);
+            intent.setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            startActivity(intent);
+            finish();
             return;
         }
         String originalExpr = expression;

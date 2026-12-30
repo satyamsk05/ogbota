@@ -27,6 +27,7 @@ public final class AppConfig {
     public static final String EXTRA_STATE = "state";
     public static final String EXTRA_MESSAGE = "message";
     public static final String EXTRA_DIAGNOSTICS = "diagnostics";
+    public static final String EXTRA_OPEN_SETTINGS = "open_settings";
 
     // Validation patterns
     private static final Pattern REPO_PATTERN =
