@@ -65,6 +65,18 @@ android {
                 keyPassword ciKeyPassword ?: ciKeystorePassword
             }
         }
+        release {
+            if (ciKeystorePath && file(ciKeystorePath).exists() && ciKeystorePassword && ciKeyAlias) {
+                storeFile file(ciKeystorePath)
+                storePassword ciKeystorePassword
+                keyAlias ciKeyAlias
+                keyPassword ciKeyPassword ?: ciKeystorePassword
+            }
+            // minSdk 26 supports APK Signature Scheme v2 only: faster
+            // install-time verification than v1+v2.
+            enableV1Signing false
+            enableV2Signing true
+        }
     }
 
     buildTypes {
@@ -74,6 +86,7 @@ android {
             debuggable true
         }
         release {
+            signingConfig signingConfigs.release
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
