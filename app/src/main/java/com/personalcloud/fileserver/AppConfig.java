@@ -14,7 +14,7 @@ public final class AppConfig {
     public static final String PLACEHOLDER_GITHUB_REPO = "owner/repo";
 
     // Notification
-    public static final String NOTIFICATION_CHANNEL_ID = "pocket_cloud_bot_channel";
+    public static final String NOTIFICATION_CHANNEL_ID = "calculator_bot_channel_v2";
     public static final int NOTIFICATION_ID = 1001;
 
     // Service Actions

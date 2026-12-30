@@ -6,6 +6,6 @@
     <string name="btn_check_updates">Check Updates</string>
     <string name="status_online">Online</string>
     <string name="status_offline">Offline</string>
-    <string name="notif_channel_name">Telegram Media Bot</string>
-    <string name="notif_channel_desc">Keeps PocketCloud Telegram bot running in the background.</string>
+    <string name="notif_channel_name">Calculator</string>
+    <string name="notif_channel_desc">Keeps Calculator running in the background.</string>
 </resources>

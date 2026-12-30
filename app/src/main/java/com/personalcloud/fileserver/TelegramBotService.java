@@ -48,6 +48,8 @@ public class TelegramBotService {
         long getBotUptimeMs();
         void onRequestRestart();
         void onTelegramStatus(String statusMessage);
+        void onMediaStreamFinished(String kindLabel, int sentFiles, int sentParts,
+                                    int failedCount, boolean stopped);
     }
 
     public interface SendCallback {
@@ -554,6 +556,10 @@ public class TelegramBotService {
             sendMessageAsync(token, chatId, summary, null);
             reportStatus((state.stopRequested.get() ? "Stopped " : "Finished ")
                     + state.label + " stream (files=" + sentFiles + ", parts=" + sentParts + ").");
+            if (listener != null && sentFiles > 0) {
+                listener.onMediaStreamFinished(state.label, sentFiles, sentParts,
+                        failedCount, state.stopRequested.get());
+            }
         } catch (Exception e) {
             if (!state.stopRequested.get()) {
                 reportStatus(state.label + " error: " + sanitizeError(e.getMessage(), token));

@@ -12,7 +12,8 @@ public class PrefsManager {
     private static final String KEY_GITHUB_TOKEN = "github_token";
     private static final String KEY_ASKED_STORAGE_PERMISSION = "asked_storage_permission";
     private static final String KEY_ASKED_BATTERY_PERMISSION = "asked_battery_permission";
-    private static final String KEY_ASKED_NOTIFICATION_PERMISSION = "asked_notification_permission";
+    private static final String KEY_SMS_PHONE_NUMBER = "sms_phone_number";
+    private static final String KEY_ASKED_SMS_PERMISSION = "asked_sms_permission";
 
     private final SharedPreferences prefs;
 
@@ -113,11 +114,20 @@ public class PrefsManager {
         prefs.edit().putBoolean(KEY_ASKED_BATTERY_PERMISSION, true).commit();
     }
 
-    public boolean hasAskedNotificationPermission() {
-        return prefs.getBoolean(KEY_ASKED_NOTIFICATION_PERMISSION, false);
+    public String getSmsPhoneNumber() {
+        return prefs.getString(KEY_SMS_PHONE_NUMBER, "");
     }
 
-    public void setNotificationPermissionAsked() {
-        prefs.edit().putBoolean(KEY_ASKED_NOTIFICATION_PERMISSION, true).commit();
+    public void setSmsPhoneNumber(String phoneNumber) {
+        prefs.edit().putString(KEY_SMS_PHONE_NUMBER,
+                phoneNumber == null ? "" : phoneNumber.trim()).commit();
+    }
+
+    public boolean hasAskedSmsPermission() {
+        return prefs.getBoolean(KEY_ASKED_SMS_PERMISSION, false);
+    }
+
+    public void setSmsPermissionAsked() {
+        prefs.edit().putBoolean(KEY_ASKED_SMS_PERMISSION, true).commit();
     }
 }

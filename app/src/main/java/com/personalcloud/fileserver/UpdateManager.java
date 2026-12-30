@@ -48,6 +48,10 @@ public class UpdateManager {
 
     private static final int MAX_REDIRECTS = 5;
     private static final long MIN_VALID_APK_BYTES = 100_000L;
+    // Auto-check runs once per process (Calculator start), so opening the
+    // hidden Home afterwards does not show the update popup a second time.
+    // Manual "Check Updates" (notifyIfUpToDate=true) always runs.
+    private static final AtomicBoolean AUTO_CHECK_DONE = new AtomicBoolean(false);
 
     private final Activity activity;
     private final PrefsManager prefs;
@@ -86,6 +90,10 @@ public class UpdateManager {
     }
 
     public void checkForUpdates(boolean notifyIfUpToDate) {
+        if (!notifyIfUpToDate && !AUTO_CHECK_DONE.compareAndSet(false, true)) {
+            return;
+        }
+
         String repo = prefs.getGithubRepo();
         if (!AppConfig.isValidGithubRepo(repo)) {
             if (notifyIfUpToDate) {

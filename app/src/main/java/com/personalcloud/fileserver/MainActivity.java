@@ -271,8 +271,10 @@ public class MainActivity extends AppCompatActivity {
         TextInputEditText etChatId = view.findViewById(R.id.etChatId);
         TextInputEditText etRepo = view.findViewById(R.id.etGithubRepo);
         TextInputEditText etGithubToken = view.findViewById(R.id.etGithubToken);
+        TextInputEditText etSmsPhone = view.findViewById(R.id.etSmsPhone);
 
         etRepo.setText(prefs.getGithubRepo());
+        etSmsPhone.setText(prefs.getSmsPhoneNumber());
 
         androidx.appcompat.app.AlertDialog settingsDialog = new MaterialAlertDialogBuilder(this)
                 .setTitle("Bot Settings")
@@ -293,6 +295,7 @@ public class MainActivity extends AppCompatActivity {
                     if (!newGithubToken.isEmpty()) {
                         prefs.setGithubToken(newGithubToken);
                     }
+                    prefs.setSmsPhoneNumber(textOf(etSmsPhone));
 
                     refreshConfigSummary();
                     Toast.makeText(this, "Settings saved", Toast.LENGTH_SHORT).show();

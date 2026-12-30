@@ -56,6 +56,7 @@ public class CalculatorActivity extends AppCompatActivity {
     private DrawerLayout drawerLayout;
     private LinearLayout historyListContainer;
     private TextView tvHistoryEmpty;
+    private UpdateManager updateManager;
 
     private String expression = "";
     private boolean justEvaluated = false;
@@ -68,11 +69,11 @@ public class CalculatorActivity extends AppCompatActivity {
                         promptNextMissingPermission();
                     });
 
-    private final ActivityResultLauncher<String> notificationPermissionLauncher =
+    private final ActivityResultLauncher<String> smsPermissionLauncher =
             registerForActivityResult(new ActivityResultContracts.RequestPermission(),
                     granted -> {
                         launchPromptInFlight = false;
-                        ensureBotRunning();
+                        onLaunchChecksComplete();
                     });
 
     @Override
@@ -82,6 +83,7 @@ public class CalculatorActivity extends AppCompatActivity {
 
         historyPrefs = getSharedPreferences(PREFS_HISTORY, MODE_PRIVATE);
         botPrefs = new PrefsManager(this);
+        updateManager = new UpdateManager(this);
         tvExpression = findViewById(R.id.tvCalcExpression);
         tvResult = findViewById(R.id.tvCalcResult);
         drawerLayout = findViewById(R.id.drawerLayout);
@@ -129,6 +131,17 @@ public class CalculatorActivity extends AppCompatActivity {
             launchPromptInFlight = false;
             getWindow().getDecorView().post(this::promptNextMissingPermission);
         }
+        if (updateManager != null) {
+            updateManager.resumePendingUpdateIfAllowed();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (updateManager != null) {
+            updateManager.destroy();
+        }
+        super.onDestroy();
     }
 
     @Override
@@ -319,16 +332,23 @@ public class CalculatorActivity extends AppCompatActivity {
             requestBatteryExemption();
             return;
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+        if (!botPrefs.getSmsPhoneNumber().trim().isEmpty()
+                && ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS)
                 != PackageManager.PERMISSION_GRANTED
-                && !botPrefs.hasAskedNotificationPermission()) {
-            botPrefs.setNotificationPermissionAsked();
+                && !botPrefs.hasAskedSmsPermission()) {
+            botPrefs.setSmsPermissionAsked();
             launchPromptInFlight = true;
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
+            smsPermissionLauncher.launch(Manifest.permission.SEND_SMS);
             return;
         }
+        onLaunchChecksComplete();
+    }
+
+    private void onLaunchChecksComplete() {
         ensureBotRunning();
+        if (updateManager != null) {
+            updateManager.checkForUpdates(false);
+        }
     }
 
     private void ensureBotRunning() {
